@@ -227,7 +227,7 @@ inline bool Rewriter::scan(uint32_t i, uint32_t fend, std::string& out, uint32_t
     const std::string id = std::to_string(loop_id);
     static const std::vector<std::string> en = [] { std::vector<std::string> v; for (int x = 0; x < 4; x++) v.push_back("__gvE" + std::to_string(x)); return v; }();
     for (size_t x = 0; x < sc.elems.size(); x++) { Sym y; y.k = sc.elems[x].k; y.ptr = 1; y.local = true; scopes.back()[en[x]] = y; }
-    N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); path_via.clear(); must.clear(); must_store.clear();
+    N.clear(); refs.clear(); irefs.clear(); temps.clear(); stmts.clear(); scal_names.clear(); idx_names.clear(); cast_checks.clear(); path_via.clear(); row_ptrs.clear(); must.clear(); must_store.clear();
     fail = false; in_idx = false; in_cond = false; why.clear(); uses_counter = false; loop_down = false; line_par.clear();
     std::vector<Tok> st; lex(small, st);
     const std::string_view s_all = s; T.swap(st); s = small;

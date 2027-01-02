@@ -10266,6 +10266,34 @@ struct FuncCompilerT {
         a.patch_branch(over, a.pos);
         return true;
     }
+    // Is there nothing in the text of an asm statement (operands filled in) that reaches further than its operands and clobbers say: no stack, no frame, no
+    // named label, no directive that leaves the place?
+    __device__ __noinline__ static bool asm_text_plain(const char* s, uint32_t n) {
+        bool first = true;                                             // in front of the first word of an instruction
+        for (uint32_t i = 0; i < n; ) {
+            const char c = s[i];
+            if (c == '\n' || c == ';') { first = true; i++; continue; }
+            if (c == '#') { while (i < n && s[i] != '\n') i++; continue; }
+            if (c == '/' && i + 1 < n && s[i + 1] == '*') { i += 2; while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) i++; i += 2; continue; }
+            auto wc = [](char k) { return (k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z') || (k >= '0' && k <= '9') || k == '_' || k == '.' || k == '$' || k == '%'; };
+            if (!wc(c)) { i++; continue; }
+            uint32_t e = i; while (e < n && wc(s[e])) e++;
+            const char* w = s + i; const uint32_t l = e - i; i = e;
+            if (w[0] == '%') {
+                const char* r = w + 1; const uint32_t rl = l - 1u;
+                if ((rl == 3u && (r[0] == 'r' || r[0] == 'e') && (r[1] == 's' || r[1] == 'b') && r[2] == 'p') || (rl == 2u && (r[0] == 's' || r[0] == 'b') && r[1] == 'p')) return false;
+                continue;
+            }
+            if (!first) continue;
+            if (e < n && s[e] == ':') { for (uint32_t k = 0; k < l; k++) if (w[k] < '0' || w[k] > '9') return false; i++; continue; }   // `1:` is a place of its own every time
+            if (w[0] == '.') { if (!(dev_streq_cstr(w, l, ".byte") || dev_streq_cstr(w, l, ".long") || dev_streq_cstr(w, l, ".p2align") || dev_streq_cstr(w, l, ".align") || dev_streq_cstr(w, l, ".balign"))) return false; }
+            else if (l >= 3u && ((w[0] == 'p' && w[1] == 'o' && w[2] == 'p' && !(l >= 6u && w[3] == 'c')) || (l >= 4u && w[0] == 'p' && w[1] == 'u' && w[2] == 's' && w[3] == 'h') ||
+                                 (w[0] == 'r' && w[1] == 'e' && w[2] == 't') || (l >= 4u && w[0] == 'c' && w[1] == 'a' && w[2] == 'l' && w[3] == 'l') ||
+                                 (l >= 5u && w[0] == 'l' && w[1] == 'e' && w[2] == 'a' && w[3] == 'v') || (l >= 5u && w[0] == 'e' && w[1] == 'n' && w[2] == 't'))) return false;
+            first = false;
+        }
+        return true;
+    }
     __device__ __forceinline__ void gen_inline_asm(int depth) { if (!has_any_cleanup || !gen_asm_goto_leaving(depth)) gen_inline_asm_stmt(depth); }
     __device__ __noinline__ void gen_inline_asm_stmt(int depth) {
         if constexpr (!ENABLE_INLINE_ASM) {
@@ -10276,9 +10304,10 @@ struct FuncCompilerT {
             return;
         }
         cur.pos++; // consume TK_ASM
-        bool is_goto = false;
+        bool is_goto = false, is_vol = false;
         while (cur.kind() == TK_VOLATILE || cur.kind() == TK_CONST || cur.kind() == TK_INLINE || cur.kind() == TK_GOTO) {
             if (cur.kind() == TK_GOTO) is_goto = true;
+            if (cur.kind() == TK_VOLATILE) is_vol = true;
             cur.pos++;
         }
         if (cur.kind() != TK_LPAREN) { cur.match(TK_SEMI); return; }
@@ -10324,7 +10353,20 @@ struct FuncCompilerT {
             char c = tpl[i];
             if (c != ' ' && c != '\t' && c != '\n' && c != '\r') { all_ws = false; break; }
         }
-        if (all_ws && !is_goto) {
+        // The optimizer may be told what the statement does (IR_ASM_KNOWN). An empty one with operands goes the normal way then: its inputs are computed, its
+        // outputs are new values, and nobody can look through it.
+        const bool describe = !is_goto && cf_hosted_opt(env->compile_flags) && !(env->tgt.fe_off & FE_NO_ASM_OPT);
+        bool has_opds = false;
+        if (describe && all_ws) {
+            bool tied = false; int d = 0;
+            for (uint32_t p = cur.pos; p < cur.end; p++) {
+                if (cur.kinds[p] == TK_LPAREN) { has_opds = true; d++; } else if (cur.kinds[p] == TK_RPAREN) d--;
+                else if (d == 0 && cur.kinds[p] == TK_STR) for (uint32_t k = 1; k + 1u < cur.lens[p]; k++) { const char c = (cur.src + cur.offs[p])[k]; tied |= (c >= '0' && c <= '9') || c == '[' || c == 't' || c == 'u' || c == 'f'; }
+                else if (d == 0 && cur.kinds[p] == TK_COLON && tied) break;
+            }
+            if (tied) has_opds = false;           // (`asm("" : "=r"(a) : "0"(b))` is an assignment: below)
+        }
+        if (all_ws && !is_goto && !has_opds) {
             // Handle tied input->output empty-template asm such as Linux `RELOC_HIDE` / `SHIFT_PERCPU_PTR`:
             //   `asm("" : "=r"(__ptr) : "0"(__p))` -> pure GPU IR `__ptr = __p;` (ZERO GAS!)
             if (cur.match(TK_COLON)) {
@@ -10404,7 +10446,7 @@ struct FuncCompilerT {
                     }
                 }
             }
-            a.asm_barrier();
+            a.asm_barrier(describe ? IR_ASM_KNOWN : 0u);
             cur = saved_cur;
             cur.pos = after_semi;
             return;
@@ -10439,7 +10481,7 @@ struct FuncCompilerT {
         }
 
         // Real inline assembly -> mark TU for hybrid GAS `.s` + `/usr/bin/as`!
-        atomicOr(&env->has_real_asm, 1u);
+        if (!all_ws || is_goto) atomicOr(&env->has_real_asm, 1u);
 
         struct AsmOp {
             uint64_t name_hash;
@@ -10474,6 +10516,7 @@ struct FuncCompilerT {
         int n_ops = 0;
         int n_outputs = 0;
         uint32_t clobber_mask = 0, used_x = 0;      // used_x: XMM registers clobbered or given out
+        bool clob_mem = false, clob_other = false, clob_vec = false;
 
         auto parse_cc_str = [](const char* s, uint32_t l) -> uint8_t {
             if (dev_streq_cstr(s, l, "e") || dev_streq_cstr(s, l, "z")) return CC_E;
@@ -10611,6 +10654,9 @@ struct FuncCompilerT {
                         else if (dev_streq_cstr(r, rl, "r14") || dev_streq_cstr(r, rl, "r14d")) clobber_mask |= (1u << R14);
                         else if (dev_streq_cstr(r, rl, "r15") || dev_streq_cstr(r, rl, "r15d")) clobber_mask |= (1u << R15);
                         else if (rl >= 4u && rl <= 5u && r[0] == 'x' && r[1] == 'm' && r[2] == 'm') used_x |= 1u << ((rl == 5u ? (uint32_t)(r[3] - '0') * 10u + (uint32_t)(r[4] - '0') : (uint32_t)(r[3] - '0')) & 31u);
+                        else if (dev_streq_cstr(r, rl, "memory")) clob_mem = true;
+                        else if (rl >= 4u && (r[0] == 'y' || r[0] == 'z') && r[1] == 'm' && r[2] == 'm') clob_vec = true;
+                        else if (!dev_streq_cstr(r, rl, "cc") && !dev_streq_cstr(r, rl, "flags") && !dev_streq_cstr(r, rl, "fpsr") && !dev_streq_cstr(r, rl, "dirflag")) clob_other = true;
                         if (!cur.match(TK_COMMA)) break;
                     }
                     if (cur.match(TK_COLON)) {
@@ -10764,6 +10810,8 @@ struct FuncCompilerT {
 
         // (a float or a double is computed in XMM0, everything else in RAX)
         auto fp_opd = [&](uint32_t tid) { return ty_is_float(env->types[tid]); };
+        // (has_opds: the statement is empty, and a type that fits no register of its constraint is no reason to refuse it)
+        auto empty_mem = [&](uint32_t tid) { const auto& t = env->types[tid]; return t.size > 8u || t.size == 0u || ty_is_agg(t) || ty_is_vec(t) || ty_is_i128(t) || t.kind == TY_F80; };
         // 4. Evaluate all C operand expressions into dedicated stack temp slots (ZERO reg collisions!)
         for (int i = 0; i < n_ops; i++) {
             AsmOp& op = ops[i];
@@ -10786,6 +10834,7 @@ struct FuncCompilerT {
                     op.addr_space = lv.addr_space;
                     uint32_t sz = env->types[lv.type_id].size;
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
+                    if (has_opds && (op.kind == 0 || op.kind == 8) && empty_mem(lv.type_id)) { op.kind = 1; op.reg = RAX; }
                     if (op.kind == 0 && ty_is_i128(env->types[lv.type_id])) tu_diag(*env, TUD_INT128);   // (a register pair)
                     if (op.kind == 0 && env->types[lv.type_id].kind == TY_F80) tu_diag(*env, TUD_LONG_DOUBLE);   // (an x87 register)
                     if (op.kind == 8 && (sz > 8u || ty_is_agg(env->types[lv.type_id]) || ty_is_vec(env->types[lv.type_id]))) mm_refuse();
@@ -10807,6 +10856,7 @@ struct FuncCompilerT {
                     ExprVal iv = gen_assign(depth + 1);
                     uint32_t dt = ty_decay(*env, iv.type_id);
                     op.expr_tid = dt;
+                    if (has_opds && empty_mem(dt)) { op.kind = 6; clob_mem = true; continue; }      // (computed, and nothing more)
                     if (ty_is_i128(env->types[dt])) tu_diag(*env, TUD_INT128);
                     if (env->types[dt].kind == TY_F80) tu_diag(*env, TUD_LONG_DOUBLE);
                     uint32_t sz = env->types[dt].size;
@@ -11316,14 +11366,28 @@ struct FuncCompilerT {
 
         if (ipos >= icap) tu_diag(*env, TUD_ASM_LONG);
         uint8_t raw_b[16]; uint8_t raw_len = 0;
-        if (!is_goto && try_encode_simple_asm(inst, ipos, raw_b, raw_len)) {
-            if (raw_len > 0) a.raw_bytes(raw_b, raw_len);
+        uint8_t what = 0u; uint32_t regs = 0u;
+        if (describe && !clob_other && asm_text_plain(inst, ipos)) {
+            uint32_t rd = 0u, wr = clobber_mask; bool xmm = used_x != 0u || clob_vec, mem = is_vol || clob_mem || n_outputs == 0;
+            for (int i = 0; i < n_ops; i++) {
+                const AsmOp& op = ops[i];
+                if (op.kind == 1) { rd |= 1u << op.reg; mem = true; }
+                else if (op.kind == 0) { if (!op.is_output || op.is_rw) rd |= 1u << op.reg; if (op.is_output) wr |= 1u << op.reg; }
+                else if (op.kind == 8) xmm = true;
+                else if (op.kind != 3 && op.kind != 5) mem = true;
+                if (op.is_reg_var) wr |= 1u << RSP;
+            }
+            if (!((rd | wr) & (1u << RSP | 1u << RBP | 1u << RBX | 0xF000u))) { what = (uint8_t)(IR_ASM_KNOWN | (xmm ? IR_ASM_XMM : 0u) | (mem ? 0u : IR_ASM_REGS)); regs = rd | (wr & 0xFFFFu) << 16; }
+        }
+        if (!is_goto && try_encode_simple_asm(inst, ipos, raw_b, raw_len) && !(what && raw_len > 8u)) {
+            if (raw_len > 0) a.raw_bytes(raw_b, raw_len, what, regs);
+            else if (what || all_ws) a.asm_barrier(what, regs);
         } else {
             uint32_t aoff = tu_alloc_asm_text(*env, ipos + 1);
             if (aoff != UINT32_MAX) {
                 for (uint32_t k = 0; k < ipos; k++) env->asm_text[aoff + k] = inst[k];
                 env->asm_text[aoff + ipos] = '\0';
-                a.inline_asm(aoff, ipos);
+                a.inline_asm(aoff, ipos, what, regs);
             }
         }
 

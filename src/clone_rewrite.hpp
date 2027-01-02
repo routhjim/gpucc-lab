@@ -419,6 +419,7 @@ private:
 // Copies make new constant arguments (a copy passes its number on): three rounds.
 // `toks` gets the tokens of src when nothing changed: the vectoriser goes on with them.
 inline int rewrite(std::string_view src, std::string& out, const Options& opt, std::vector<std::string>* report = nullptr, std::vector<Tok>* toks = nullptr) {
+    if (toks) toks->clear();                                 // (tokens of another text would give wrong places to whoever comes next)
     if (src.find("for") == std::string_view::npos && !opt.branches && src.find("always_inline") == std::string_view::npos) return 0;
     std::string cur, next; int total = 0; uint64_t spent = 0, forced = 0;
     for (int r = 0; r < 3; r++) {

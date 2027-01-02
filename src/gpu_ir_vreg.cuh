@@ -240,6 +240,7 @@ __host__ __device__ inline bool vr_decode(const VrS& s, const IrOp& o, VrOp& d) 
                 else if (v.guse) { if (!(v.guse & VR_GP)) return false; d.f |= VR_UI; }
                 return true;
             }
+            case IR_INLINE_ASM: case IR_RAW_BYTES: case IR_ASM_BARRIER: if (!ir_asm_known(o)) return false;   // fall through
             case IR_X87: { const O2Du u = o2_du_ref(o); d.fu = u.use & VR_GP; d.fd = u.def & VR_GP; return true; }
             default: return false;
         }

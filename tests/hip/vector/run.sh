@@ -50,9 +50,9 @@ done
 gcc -O1 -w $T/nearmiss.c -o $W/nm.gcc && $W/nm.gcc > $W/nm.ref
 cc -fvectorize-report -fvectorize-fp-reassoc $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
 # (with the reassociation switch the two floating-point sums and the floating-point maximum of this file are legitimately vectorised)
-[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 9 ] && ok "near misses + reassoc: only the three floating-point reductions, the integer sum over a nest, the 64-bit maximum, the downward loop, the one that reads ahead and two comparisons as numbers change" || bad "near misses + reassoc"
+[ -x $W/nm.vec ] && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": nm_" )" = 10 ] && ok "near misses + reassoc: only the three floating-point reductions, the integer sum over a nest, the 64-bit maximum, the downward loop, the one that reads ahead, the sum along rows through pointers and two comparisons as numbers change" || bad "near misses + reassoc"
 cc -fvectorize-report $T/nearmiss.c -o $W/nm.vec; cp $W/cc.err $W/nm.rep
-[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: \|: nm_forward: \|: nm_ix_scalar: \|: nm_not: \|: nm_cmp_value: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
+[ -x $W/nm.vec ] && timeout 60 $W/nm.vec | cmp -s - $W/nm.ref && ! grep "elements per vector\|exchanged" $W/nm.rep | grep -v "in the order of the source\|: nm_fmax: \|: nm_max64: \|: nm_down: \|: nm_forward: \|: nm_acc_rows: \|: nm_ix_scalar: \|: nm_not: \|: nm_cmp_value: " | grep -q ": nm_" && ! grep ": scalar loop (" $W/nm.rep | grep ": nm_" | grep -qv ": nm_ix_\|carried to the next step" \
   && [ "$(grep "elements per vector" $W/nm.rep | grep -c ": g_")" = 21 ] && ok "near misses: none vectorised, promoted or exchanged, 21 guarded loops correct" || bad "near misses"
 
 # 4a. subscripts linear in the counter (columns, flat matrices, reversed), private scalars as rows
@@ -60,7 +60,7 @@ gcc -O1 -ffp-contract=off -w $T/columns.c -o $W/col.gcc && $W/col.gcc > $W/col.r
 cc -fvectorize-report $T/columns.c -o $W/col.vec; cp $W/cc.err $W/col.rep
 want() { for f in $(grep -o "^NI [A-Za-z]* $1[a-z0-9]*(" $T/columns.c | sed 's/.* //; s/(//'); do grep ": $f: " $W/col.rep | grep -q "$2" || { echo "  $f: no '$2'"; return 1; }; done; }
 [ -x $W/col.vec ] && timeout 60 $W/col.vec | cmp -s - $W/col.ref && ok "columns: $(wc -l < $W/col.ref) results equal to gcc" || bad "columns: results"
-want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && want mm_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -v "in the order of the source\|: no_mmlong: \|: no_mmflt: " | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
+want col_ "elements per vector" && want row_ "scalar(s) as rows" && want al_ "elements per vector" && want mm_ "elements per vector" && ! grep ": no_" $W/col.rep | grep -v "in the order of the source\|: no_mmlong: \|: no_mmflt: \|: no_stcol: loop over i: on its own for w == 1" | grep -q "elements per vector\|exchanged" && ok "columns: the right loops changed" || bad "columns: which loops changed"
 for v in GPUCC_VECTORIZE=0 GPUCC_VECTOR_UNROLL=1 GPUCC_VECTOR_UNROLL=4; do
   rm -f $W/col.v; env $v $R 120 $G $T/columns.c -o $W/col.v 2>/dev/null; [ -x $W/col.v ] && timeout 60 $W/col.v | cmp -s - $W/col.ref && ok "columns [$v]" || bad "columns [$v]"
 done
@@ -140,11 +140,12 @@ GPUCC_RANGECUT=0 cc -fvectorize-report $T/cut.c -o $W/cut.off; [ -x $W/cut.off ]
 for k in 1 2 3; do python3 $T/fuzz_cut.py $k 30 > $W/fc$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fc$k.c -o $W/fc.gcc && $W/fc.gcc > $W/fc.ref
   rm -f $W/fc.vec; cc $W/fc$k.c -o $W/fc.vec && timeout 60 $W/fc.vec | cmp -s - $W/fc.ref && ok "30 random functions with questions about counters, seed $k" || bad "30 random functions with questions about counters, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
-for t in walk member char counter lap constbound ahead masknum bytes; do
+for t in walk member char counter lap constbound ahead near unit reroll localtable masknum bytes; do
   gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; GPUCC_VECTOR_SCAN=1 cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
   [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: equal to gcc" || bad "$t"; rm -f $W/wm.vec
-  GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 GPUCC_VECTOR_COUNTER=0 GPUCC_VECTOR_LAP=0 cc $T/$t.c -lm -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with the switches off" || bad "$t, off"; rm -f $W/wm.vec
+  GPUCC_VECTOR_WALK=0 GPUCC_VECTOR_MEMBERS=0 GPUCC_VECTOR_COUNTER=0 GPUCC_VECTOR_LAP=0 GPUCC_VECTOR_NEAR=0 cc $T/$t.c -lm -o $W/wm.vec; [ -x $W/wm.vec ] && timeout 60 $W/wm.vec | cmp -s - $W/wm.ref && ok "$t: the same with the switches off" || bad "$t, off"; rm -f $W/wm.vec
 done
+for s in 1 2 3; do python3 $T/fuzz_ahead.py $s > $W/fah.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fah.c -o $W/fah.gcc && $W/fah.gcc > $W/fah.ref; rm -f $W/fah.vec; cc -fno-strict-aliasing $W/fah.c -o $W/fah.vec; [ -x $W/fah.vec ] && timeout 60 $W/fah.vec | cmp -s - $W/fah.ref && ok "fuzz_ahead $s" || bad "fuzz_ahead $s"; done
 for s in 1 2 3; do python3 $T/fuzz_bytes.py $s 60 > $W/fby.c; gcc -O1 -fwrapv -w $W/fby.c -o $W/fby.gcc && $W/fby.gcc > $W/fby.ref; GPUCC_VECTOR_SCAN=1 cc $W/fby.c -o $W/fby.vec; [ -x $W/fby.vec ] && timeout 60 $W/fby.vec | cmp -s - $W/fby.ref && ok "fuzz_bytes $s" || bad "fuzz_bytes $s"; rm -f $W/fby.vec; done
 [ "$(grep -c "elements per vector (in lanes of\|looks ahead" $W/bytes.rep)" -ge 8 ] && ! grep -E ": (either|two|stores|crossed|vol|sparse): " $W/bytes.rep | grep -q "per vector\|looks ahead" && ok "byte loops: the right loops" || bad "byte loops: which loops"
 [ "$(grep -c "stepped pointer.*elements per vector" $W/walk.rep)" -ge 17 ] && ! grep -E ": n_(twice|cond|self|bound|cnt|down|str|brk): " $W/walk.rep | grep -q "elements per vector" && ok "stepped pointers: the right loops" || bad "stepped pointers: which loops"

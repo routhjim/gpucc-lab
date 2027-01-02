@@ -199,6 +199,9 @@ struct alignas(16) IrOp {
     uint64_t imm;     // imm64, disp32, target IR idx, or sym_id
 };
 
+__host__ __device__ constexpr __forceinline__ bool ir_is_asm(uint8_t op) { return op == IR_INLINE_ASM || op == IR_RAW_BYTES || op == IR_ASM_BARRIER; }
+__host__ __device__ constexpr __forceinline__ bool ir_asm_known(const IrOp& o) { return (o.r2 & 0xF8u) == IR_ASM_KNOWN; }
+
 // ---- floating-point constants: machine code of IR_FPC ----
 __host__ __device__ __forceinline__ uint32_t ir_fpc_size(uint8_t k) { return k <= FPC_UCOMISD || k == FPC_FMASD ? 8u : k <= FPC_UCOMISS || k == FPC_FMASS ? 4u : 16u; }
 // The distance to the constant is the last 4 bytes of the instruction; it is filled in when the constant has its place.
@@ -860,9 +863,10 @@ struct X64IrRec {
         const IrOp& o = ops[from];
         return (o.op == IR_LEA && o.r2 == RBP) ? 1u : (o.op == IR_LEA_RIP_RELOC || o.op == IR_MOV_RIP_GOT || o.op == IR_MOV_SYM_32S) ? 2u : 0u;
     }
-    __device__ __forceinline__ void asm_barrier() { emit_ir(IR_ASM_BARRIER); }
-    __device__ __forceinline__ void inline_asm(uint32_t off, uint32_t len) {
-        emit_ir(IR_INLINE_ASM, 0, 0, ((uint64_t)len << 32) | (uint64_t)off);
+    // (what, regs: IR_ASM_KNOWN and what the statement reads and writes, or 0)
+    __device__ __forceinline__ void asm_barrier(uint8_t what = 0, uint32_t regs = 0) { emit_ir(IR_ASM_BARRIER, 0, what, 0ull, regs); }
+    __device__ __forceinline__ void inline_asm(uint32_t off, uint32_t len, uint8_t what = 0, uint32_t regs = 0) {
+        emit_ir(IR_INLINE_ASM, 0, what, ((uint64_t)len << 32) | (uint64_t)off, regs);
     }
     // IR_FRAME_KILL marker (no code); it must not take a pending segment prefix
     __device__ __forceinline__ void frame_kill(int32_t below, uint8_t off = 0, uint32_t from = 0u) {      // off 3: only the bytes from rbp - from up to there
@@ -1096,13 +1100,13 @@ struct X64IrRec {
     uint32_t vec_mark = 0u;      // VX_YMM: see mm32_unit
     __device__ __forceinline__ void ymm_live() { if (pos && pos <= cap) ops[pos - 1u].r2 = IR_YMM_LIVE; }      // (the last op, a call or return)
     __device__ __forceinline__ void vec_legacy() { if (pos && pos <= cap) ops[pos - 1u].aux |= VX_LEGACY; }
-    __device__ __forceinline__ void raw_bytes(const uint8_t* b, uint8_t n) {
+    __device__ __forceinline__ void raw_bytes(const uint8_t* b, uint8_t n, uint8_t what = 0, uint32_t regs = 0) {
         uint8_t p = 0;
         while (p < n) {
             uint8_t chunk = (n - p > 8) ? 8 : (n - p);
             uint64_t v = 0;
             for (uint8_t k = 0; k < chunk; k++) v |= ((uint64_t)b[p + k]) << (k * 8);
-            emit_ir(IR_RAW_BYTES, chunk, 0, v);
+            emit_ir(IR_RAW_BYTES, chunk, what, v, regs);
             p += chunk;
         }
     }
@@ -1220,7 +1224,7 @@ __device__ inline void opt_regalloc_warp(
         uint8_t op = ops[i].op;
         ops[i].flags &= (uint8_t)(0xF0u | IR_FL_PLAIN); // preserve IR_FL_PLAIN, segment prefix bits (4..5) and the loop alignment code (6..7, IR_FL_ALIGN)!
         if (op == IR_CALL_SYM || op == IR_CALL_R64) my_call = 1u;
-        if (op == IR_INLINE_ASM || op == IR_ASM_BARRIER || op == IR_RAW_BYTES) my_asm = 1u;
+        if (ir_is_asm(op)) { if (ir_asm_known(ops[i])) my_call = 1u; else my_asm = 1u; }
         else if (op == IR_CALL_SYM) {
             uint32_t sid = (uint32_t)ops[i].imm;
             if (sid < nsyms) {
