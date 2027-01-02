@@ -140,11 +140,15 @@ Cycles against `gcc -O3` (gcc 16.2, its default x86-64 target; gpucc's default i
 | zlib | 3.3 | **0.98** |
 | SHA-256 (mbedTLS) | – | **1.00** |
 | Lua | 4.9 | **1.04** |
-| zstd | 16.5 | **1.34** |
-| SQLite | 3.6 | **1.35** |
+| zstd, by compression level | 16.5 | **1.15 to 1.28** |
+| SQLite | 3.6 | **1.28** |
 | PolyBench/C, 30 numerical kernels, without the GPU | – | **0.44** |
 
-On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average was **1.32** in the morning of 2027-01-01, so most programs are still slower than with gcc. What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
+On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average went from **1.32** to **1.13** during 2027-01-01: 29 are faster, 21 level and 123 slower than with gcc.
+
+Two things to keep in mind. gcc's default does not use what Zen 4 adds to x86-64, gpucc's does: with `-march=znver4`, gcc itself took about 12% fewer cycles than `gcc -O3` over 23 programs, so the distance to a tuned gcc is larger ([docs/aocc.md](docs/aocc.md)). And the gap is the number of instructions, 1.25 times gcc's, not how fast they run.
+
+ What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
 
 **Compile time**, on the same machine, measured 2026-12-31 and 2027-01-01:
 
@@ -164,8 +168,8 @@ The release of 2027-01-01, each against the same source built with gcc:
 |---|---|
 | Linux 6.12.6 | 1,977 of 1,980 C files of a reduced `defconfig` are built by gpucc; boots in QEMU with the same log as the gcc kernel (full check 2026-12-30, shorter boot check every release) |
 | PolyBench/C | 30 of 30 |
-| GCC C torture programs (execute) | 1,479 of 1,589 the same; 99 do not compile, 10 crash, 1 has another exit code |
-| LLVM test-suite, single file | 205 of 228 the same; 22 do not compile, 1 prints measured times |
+| GCC C torture programs (execute) | 1,481 of 1,589 the same; 97 do not compile, 10 crash, 1 has another exit code |
+| LLVM test-suite, single file | 210 of 228 the same; 17 do not compile, 1 prints measured times |
 | LLVM test-suite, several files | 157 of 166 the same; 7 do not compile with gpucc, 2 not with gcc |
 | zlib, Lua, zstd, mbedTLS, SQLite | same output |
 | random programs | 26 generators (`tests/hip/fuzz_*.py`), new programs every release |
