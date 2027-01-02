@@ -351,12 +351,12 @@ Open, with what they are worth at most:
 - **Addresses of locals in callee-saved registers**: `sqlite3RunParser` keeps `lea -0x9d0(%rbp)` in R12 over its whole loop (an argument of functions taken in), 14 M accesses through it and 9 M moves, and has three values in the frame for it. Accesses could name the frame
   directly and arguments be made anew. About 40 M; no other hot function of SQLite does it.
 - **Addresses made in front of a loop that are used behind it, or in one arm**: `sqlite3RunParser` computes `&yy_default[x]` and `&yy_shift_ofst[x]` for a loop that runs once, 20 M.
-- `lea table(%rip)`: 129 M, needed as long as the code must fit position-independent programs.
+- `lea table(%rip)`: 129 M; gone beside an index in programs at a fixed place since 2027-01-01 (`GPUCC_ABSADDR`, [causes.md](causes.md)).
 - `int` counters without a bound (`for (i = 1; class[z[i]] & 2; i++)`) are extended in every round: about 45 M.
 
 ## Measured and left out
 
-- **Table addresses in programs that are not position-independent.** gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
+- **Table addresses in programs that are not position-independent** (built since, because 174 programs say more than two: [causes.md](causes.md)). gcc writes `table(,%rcx,2)`, we write `lea table(%rip),%rax` and then the access, which fits both kinds of program. That `lea` is 1.9% of the instructions SQLite executes and
   1.4% of zstd's. With it folded into the accesses in finished machine code (92 of them in 33 functions of SQLite, 5 in 3 of zstd; functions with jump tables could not be lifted): instructions -0.6% and -0.3%, cycles -0.4% and +1.6%, both inside the 1 to 2% that
   relinking alone moves. gcc itself loses 1.2% and 2.4% with `-fPIE`, but it also changes its jump tables then.
 - **Moving the elements of an array up by one** (`for (i = n; i > k; i--) a[i] = a[i - 1];`) as vectors: in none of the programs is such a loop hot. In b+tree, where it stands behind the search, the keys arrive in order; gcc leaves it scalar.
