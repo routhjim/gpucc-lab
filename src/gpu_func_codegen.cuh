@@ -147,7 +147,9 @@ struct FuncScratch {
     uint32_t          ltypedef_base[FC_MAX_SCOPES];
     int32_t           scope_frame_base[FC_MAX_SCOPES];
     uint32_t          scope_label_base[FC_MAX_SCOPES];
-    uint8_t           scope_mark[FC_MAX_SCOPES];   // the scope has IR_FRAME_KILL markers
+    uint8_t           scope_mark[FC_MAX_SCOPES];   // the scope has IR_FRAME_KILL markers; 2: only one at its end (a block in a function that is taken in)
+    uint32_t          scope_pos[FC_MAX_SCOPES];    // its first op
+    int32_t           scope_top[FC_MAX_SCOPES];    // frame_top of the scope around it
     uint16_t          const_local_list[64];
     uint32_t          if_jmp_sp;
     uint32_t          memo_epoch;
@@ -349,6 +351,7 @@ struct FuncCompilerT {
 
     int32_t      frame_used;     // positive bytes allocated below rbp
     int32_t      max_frame_used; // peak frame_used across scope/call slot reuse
+    int32_t      frame_top;      // ... since the innermost scope began
     uint32_t     num_locals;
     uint32_t     num_ltypedefs;
     uint32_t     scope_depth;
@@ -564,7 +567,7 @@ struct FuncCompilerT {
     __device__ inline uint32_t pgo_inline_rule(int32_t callee, uint32_t callee_toks) const {
         if (!(env->prof.mode & 2u) || !(env->prof.use & PROF_USE_INLINE)) return 0u;
         const bool caller_hot = pgo_heat >= PROF_HEAT_WARM;
-        if (pgo_heat != 0 && !caller_hot && callee_toks > env->prof.inl_cold_toks) return 1u;
+        if (env->prof.inl_cold_toks && pgo_heat != 0 && !caller_hot && callee_toks > env->prof.inl_cold_toks) return 1u;
         const ProfEnt* ce = prof_fn_ent(*env, (uint32_t)callee);
         const bool callee_hot = prof_inline_hot(env->prof, ce);
         if (callee_toks > inl5_max_toks(env->compile_flags) && !(caller_hot && callee_hot)) return 1u;
@@ -813,6 +816,7 @@ struct FuncCompilerT {
         if (size == 0) size = 8;
         frame_used = (int32_t)(((uint32_t)frame_used + size + align - 1u) & ~(align - 1u));
         if (frame_used > max_frame_used) max_frame_used = frame_used;
+        if (frame_used > frame_top) frame_top = frame_used;
         return -frame_used;
     }
 
@@ -1208,10 +1212,11 @@ struct FuncCompilerT {
             sc->scope_frame_base[scope_depth] = frame_used;
             sc->scope_label_base[scope_depth] = num_labels;
             sc->scope_mark[scope_depth] = 0;
+            sc->scope_top[scope_depth] = frame_top; frame_top = frame_used;
             if (mark && inline_depth == 0 && se_depth == 0) {
                 sc->scope_mark[scope_depth] = 1;
                 a.frame_kill(-frame_used);
-            }
+            } else if (mark && se_depth == 0) { sc->scope_mark[scope_depth] = 2; sc->scope_pos[scope_depth] = a.pos; }
             scope_depth++;
         } else table_full();        // (pop_scope would take back the scope around it)
     }
@@ -1273,8 +1278,13 @@ struct FuncCompilerT {
                 num_labels == sc->scope_label_base[scope_depth] &&
                 frame_used > sc->scope_frame_base[scope_depth]) {
                 frame_used = sc->scope_frame_base[scope_depth];
-                if (sc->scope_mark[scope_depth]) a.frame_kill(-frame_used);
+                if (sc->scope_mark[scope_depth] == 1) a.frame_kill(-frame_used);
             }
+            // In a function that is taken in, values of the expression around the call may be waiting below the frame: a marker that names its bytes, for the
+            // register stage only. (Not behind a few ops: what is looked at for being a constant must stay one op.)
+            if (sc->scope_mark[scope_depth] == 2 && reclaim_frame && num_labels == sc->scope_label_base[scope_depth] && frame_top > frame_used &&
+                frame_used == sc->scope_frame_base[scope_depth] && a.pos > sc->scope_pos[scope_depth] + 12u) a.frame_kill(-frame_used, 3, (uint32_t)frame_top);
+            if (sc->scope_top[scope_depth] > frame_top) frame_top = sc->scope_top[scope_depth];
         }
     }
     __device__ inline LocalTypedefTable get_ltabs() const {
@@ -3776,14 +3786,14 @@ struct FuncCompilerT {
                         // Copies of a recursive function inside itself, the same number of levels everywhere. Not
                         // into other functions, and not from within another inlined body (which would multiply them).
                         rej = 6;
-                        if (self_n != 0u && direct_sym == (int32_t)func_sym_id && !inl5_chunk && pgo_rule != 1u &&
+                        if (self_n != 0u && direct_sym == (int32_t)func_sym_id && !inl5_chunk &&
                             inline_depth < inl5_self_levels(env->compile_flags, callee_toks + 1u, self_n)) {
                             rej = -1;
                             for (uint32_t i = 0; i < inline_depth; i++) if (inl_active[i] != direct_sym) rej = 6;
                         }
                     }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
-                    else if (pgo_rule == 1u || (!once && (((uint64_t)hs.val >> 61) & 1ull) != 0ull)) rej = 7;
+                    else if ((pgo_rule == 1u && !once && !always) || (!once && (((uint64_t)hs.val >> 61) & 1ull) != 0ull)) rej = 7;
                     else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
                     else if (pgo_rule != 2u && !always && !once && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
@@ -12827,7 +12837,7 @@ struct FuncCompilerT {
         chk_ms_abi(func_type_id);
         ret_tid = ft.base;
         tu_need_type(*env, ret_tid, 0u, 0u);
-        frame_used = 0;
+        frame_used = 0; frame_top = 0;
         max_frame_used = 0;
         se_depth = 0;
         par_hole_emitted = false;
