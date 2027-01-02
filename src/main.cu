@@ -87,7 +87,12 @@ static std::vector<std::string> isa_macros() {
     if (e && atoi(e) == 0) return {};
     std::vector<std::string> m = {"__SSE__", "__SSE2__", "__SSE_MATH__", "__SSE2_MATH__"};
     const uint32_t isa = gpucc_target_cfg_ref().isa;
-    if (isa & TGT_AVX2) m.insert(m.end(), {"__SSE3__", "__SSSE3__", "__SSE4_1__"});
+    if (isa & TGT_AVX2) m.insert(m.end(), {"__SSE3__", "__SSSE3__", "__SSE4_1__", "__SSE4_2__", "__CRC32__", "__F16C__"});
+    if (isa & TGT_POPCNT) m.push_back("__POPCNT__");
+    if (isa & TGT_LZCNT) m.push_back("__LZCNT__");
+    if (isa & TGT_BMI1) m.push_back("__BMI__");
+    if (isa & TGT_BMI2) m.push_back("__BMI2__");
+    if ((isa & TGT_AVX2) && getenv("GPUCC_AVX_MACROS") && atoi(getenv("GPUCC_AVX_MACROS"))) { m.insert(m.end(), {"__AVX__", "__AVX2__"}); if (isa & TGT_FMA) m.push_back("__FMA__"); }
     if (isa & TGT_AVX512) m.insert(m.end(), {"__AES__", "__PCLMUL__"});       // (the one target with both)
     return m;
 }

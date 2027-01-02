@@ -27,9 +27,19 @@
 //   VF_NONE  no operands (vzeroupper)
 //   VF_GR    GPR d = xmm s2                        reg = GPR d,         rm = s2
 //   VF_RVG   d = op(s1, GPR s2)                    reg = d,  vvvv = s1, rm = GPR s2
+//   Between general registers, no operand in memory; the first source is in the field of the base register (r2):
+//   VF_GGG   GPR d = op(r2, s2)                    reg = d,  vvvv = r2, rm = s2
+//   VF_GG    GPR d = op(s2)                        reg = d,             rm = s2
+//   VF_GVM   GPR d = op(s2)                        reg = /digit, vvvv = d, rm = s2
+//   VF_GDG   GPR d = op(d, s2)                     reg = d,             rm = s2       (crc32; digit 1: s2 is a byte, 2: 16 bits)
+//   With registers that no field names:
+//   VF_FLG   EFLAGS = op(s1, s2)                   reg = s1,            rm = s2       (ptest, vtestp*)
+//   VF_STRI  ECX = op(s1, s2, imm8)                reg = s1,            rm = s2       (pcmp?stri; VXF_ELEN: the lengths are in EAX and EDX)
+//   VF_STRM  XMM0 = op(s1, s2, imm8)               the same
 // Flags: VXF_IMM  an imm8 follows;  VXF_FMA  d is read as well as written;
-//        VXF_IS4  a fourth register operand, number imm8 >> 4, is read (vblendv*).
-// No instruction in the table reads or writes EFLAGS, and none touches memory other than through
+//        VXF_IS4  a fourth register operand, number imm8 >> 4, is read (vblendv*; the mask of vmaskmov*, which is vvvv when it stores).
+//        VXF_EFL  EFLAGS are written;  VXF_NOVEX  not a VEX instruction on any processor
+// No instruction in the table reads EFLAGS, and none touches memory other than through
 // its one memory operand.
 // ============================================================
 #include <stdint.h>
@@ -39,10 +49,13 @@
 #define GPUCC_VEC_HD
 #endif
 
-enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE, VF_GR, VF_RVG };
+enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE, VF_GR, VF_RVG, VF_GGG, VF_GG, VF_GVM, VF_GDG, VF_FLG, VF_STRI, VF_STRM };
 #define VXF_IMM 1u
 #define VXF_FMA 2u
 #define VXF_IS4 4u
+#define VXF_EFL 8u
+#define VXF_ELEN 16u
+#define VXF_NOVEX 32u
 
 // The fused multiply-adds. With s2 | mem as the operand that may be in memory:
 //   132: d = d * (s2 | mem) + s1     213: d = s1 * d + (s2 | mem)     231: d = s1 * (s2 | mem) + d
@@ -355,7 +368,52 @@ enum VecForm : uint8_t { VF_RVM = 0, VF_RM, VF_MR, VF_VMI, VF_GX, VF_XG, VF_NONE
     X(VPERM2I128,   1, 3, 0, 0x46, VF_RVM, 0, VXF_IMM) \
     X(VINSERTI128,  1, 3, 0, 0x38, VF_RVM, 0, VXF_IMM) \
     X(VPERMPS,      1, 2, 0, 0x16, VF_RVM, 0, 0) \
-    X(VPERMPD_I,    1, 3, 1, 0x01, VF_RM, 0, VXF_IMM)
+    X(VPERMPD_I,    1, 3, 1, 0x01, VF_RM, 0, VXF_IMM) \
+    X(POPCNTD,       2, 1, 0, 0xB8, VF_GG, 0, VXF_EFL | VXF_NOVEX) \
+    X(LZCNTD,        2, 1, 0, 0xBD, VF_GG, 0, VXF_EFL | VXF_NOVEX) \
+    X(TZCNTD,        2, 1, 0, 0xBC, VF_GG, 0, VXF_EFL | VXF_NOVEX) \
+    X(ANDND,         0, 2, 0, 0xF2, VF_GGG, 0, VXF_EFL) \
+    X(BEXTRD,        0, 2, 0, 0xF7, VF_GGG, 0, VXF_EFL) \
+    X(BZHID,         0, 2, 0, 0xF5, VF_GGG, 0, VXF_EFL) \
+    X(PDEPD,         3, 2, 0, 0xF5, VF_GGG, 0, 0) \
+    X(PEXTD,         2, 2, 0, 0xF5, VF_GGG, 0, 0) \
+    X(BLSRD,         0, 2, 0, 0xF3, VF_GVM, 1, VXF_EFL) \
+    X(BLSMSKD,       0, 2, 0, 0xF3, VF_GVM, 2, VXF_EFL) \
+    X(BLSID,         0, 2, 0, 0xF3, VF_GVM, 3, VXF_EFL) \
+    X(POPCNTQ,       2, 1, 1, 0xB8, VF_GG, 0, VXF_EFL | VXF_NOVEX) \
+    X(LZCNTQ,        2, 1, 1, 0xBD, VF_GG, 0, VXF_EFL | VXF_NOVEX) \
+    X(TZCNTQ,        2, 1, 1, 0xBC, VF_GG, 0, VXF_EFL | VXF_NOVEX) \
+    X(ANDNQ,         0, 2, 1, 0xF2, VF_GGG, 0, VXF_EFL) \
+    X(BEXTRQ,        0, 2, 1, 0xF7, VF_GGG, 0, VXF_EFL) \
+    X(BZHIQ,         0, 2, 1, 0xF5, VF_GGG, 0, VXF_EFL) \
+    X(PDEPQ,         3, 2, 1, 0xF5, VF_GGG, 0, 0) \
+    X(PEXTQ,         2, 2, 1, 0xF5, VF_GGG, 0, 0) \
+    X(BLSRQ,         0, 2, 1, 0xF3, VF_GVM, 1, VXF_EFL) \
+    X(BLSMSKQ,       0, 2, 1, 0xF3, VF_GVM, 2, VXF_EFL) \
+    X(BLSIQ,         0, 2, 1, 0xF3, VF_GVM, 3, VXF_EFL) \
+    X(CRC32B,        3, 2, 0, 0xF0, VF_GDG, 1, VXF_NOVEX) \
+    X(CRC32W,        3, 2, 0, 0xF1, VF_GDG, 2, VXF_NOVEX) \
+    X(CRC32D,        3, 2, 0, 0xF1, VF_GDG, 0, VXF_NOVEX) \
+    X(CRC32Q,        3, 2, 1, 0xF1, VF_GDG, 0, VXF_NOVEX) \
+    X(VPTEST,        1, 2, 0, 0x17, VF_FLG, 0, VXF_EFL) \
+    X(VTESTPS,       1, 2, 0, 0x0E, VF_FLG, 0, VXF_EFL) \
+    X(VTESTPD,       1, 2, 0, 0x0F, VF_FLG, 0, VXF_EFL) \
+    X(VPCMPISTRI,    1, 3, 0, 0x63, VF_STRI, 0, VXF_IMM | VXF_EFL) \
+    X(VPCMPISTRM,    1, 3, 0, 0x62, VF_STRM, 0, VXF_IMM | VXF_EFL) \
+    X(VPCMPESTRI,    1, 3, 0, 0x61, VF_STRI, 0, VXF_IMM | VXF_EFL | VXF_ELEN) \
+    X(VPCMPESTRM,    1, 3, 0, 0x60, VF_STRM, 0, VXF_IMM | VXF_EFL | VXF_ELEN) \
+    X(VMASKMOVPS_LD, 1, 2, 0, 0x2C, VF_RVM, 0, 0) \
+    X(VMASKMOVPD_LD, 1, 2, 0, 0x2D, VF_RVM, 0, 0) \
+    X(VPMASKMOVD_LD, 1, 2, 0, 0x8C, VF_RVM, 0, 0) \
+    X(VPMASKMOVQ_LD, 1, 2, 1, 0x8C, VF_RVM, 0, 0) \
+    X(VMASKMOVPS_ST, 1, 2, 0, 0x2E, VF_MR, 0, VXF_IS4) \
+    X(VMASKMOVPD_ST, 1, 2, 0, 0x2F, VF_MR, 0, VXF_IS4) \
+    X(VPMASKMOVD_ST, 1, 2, 0, 0x8E, VF_MR, 0, VXF_IS4) \
+    X(VPMASKMOVQ_ST, 1, 2, 1, 0x8E, VF_MR, 0, VXF_IS4) \
+    X(VFMADDSUB213PS, 1, 2, 0, 0xA6, VF_RVM, 0, VXF_FMA) \
+    X(VFMADDSUB213PD, 1, 2, 1, 0xA6, VF_RVM, 0, VXF_FMA) \
+    X(VFMSUBADD213PS, 1, 2, 0, 0xA7, VF_RVM, 0, VXF_FMA) \
+    X(VFMSUBADD213PD, 1, 2, 1, 0xA7, VF_RVM, 0, VXF_FMA)
 
 enum VecInsn : uint16_t {
 #define X(name, pp, map, w, opc, form, digit, fl) VI_##name,
@@ -391,12 +449,12 @@ GPUCC_VEC_HD constexpr bool vec_is_fma_scalar(uint32_t insn) { return vec_is_fma
 // element kinds of VI_BCAST / VI_OUT
 enum VecKind : uint8_t { VK_F32 = 0, VK_F64, VK_I8, VK_U8, VK_I16, VK_U16, VK_I32, VK_U32, VK_I64, VK_U64 };
 
-// pp | map << 2 | W << 4 | form << 5 | digit << 9 | flags << 12 | opcode << 16;  0 for an unknown instruction
+// pp | map << 2 | W << 4 | form << 5 | digit << 9 | flags << 12 (4 bits) | opcode << 16 | flags >> 4 << 24;  0 for an unknown instruction
 GPUCC_VEC_HD inline uint32_t vec_insn_info(uint32_t k) {
     switch (k) {
 #define X(name, pp, map, w, opc, form, digit, fl) \
         case VI_##name: return (uint32_t)(pp) | ((uint32_t)(map) << 2) | ((uint32_t)(w) << 4) | ((uint32_t)(form) << 5) | \
-                               ((uint32_t)(digit) << 9) | ((uint32_t)(fl) << 12) | ((uint32_t)(opc) << 16) | 0x80000000u;
+                               ((uint32_t)(digit) << 9) | (((uint32_t)(fl) & 15u) << 12) | (((uint32_t)(fl) >> 4) << 24) | ((uint32_t)(opc) << 16) | 0x80000000u;
         GPUCC_VEC_INSNS(X)
 #undef X
         default: return 0u;
@@ -407,13 +465,14 @@ GPUCC_VEC_HD inline uint32_t vec_insn_info(uint32_t k) {
 #define VX_W(i)     (((i) >> 4) & 1u)
 #define VX_FORM(i)  (((i) >> 5) & 15u)
 #define VX_DIGIT(i) (((i) >> 9) & 7u)
-#define VX_FLAGS(i) (((i) >> 12) & 7u)
+#define VX_FLAGS(i) ((((i) >> 12) & 15u) | ((((i) >> 24) & 7u) << 4))
 #define VX_OPC(i)   (((i) >> 16) & 0xFFu)
 
 #define VX_MEM 0x2000u
 #define VX_STORE 0x4000u   // set with VX_MEM when the instruction writes its memory operand (form VF_MR)
 #define VX_IDX 0x10000000u
 #define VX_LEGACY 0x80000000u   // for a processor without AVX: the encoding of SSE (vec_encode_sse)
+#define VX_YMM VX_LEGACY         // the same bit on an op of 32 bytes: no vzeroupper stands in this function, so the value may stay in its register (mm32_unit)
 #define VX_AUX_SCALE(a) (((a) >> 29) & 3u)
 GPUCC_VEC_HD inline uint32_t vec_mk_aux(uint32_t insn, uint32_t l, uint32_t s1, uint32_t s2, uint32_t imm8, bool mem) {
     const bool store = mem && VX_FORM(vec_insn_info(insn)) == VF_MR;
@@ -445,6 +504,15 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
         case VF_XG:  r.gdef = 1u << d; r.xuse = 1u << s1; break;
         case VF_GR:  r.gdef = 1u << d; r.xuse = 1u << s2; break;
         case VF_RVG: r.xdef = 1u << d; r.xuse = 1u << s1; r.guse |= 1u << s2; break;
+        case VF_GGG: r.gdef = 1u << d; r.guse = (1u << (base & 15u)) | (1u << s2); break;
+        case VF_GG: case VF_GVM: r.gdef = 1u << d; r.guse = 1u << s2; break;
+        case VF_GDG: r.gdef = 1u << d; r.guse = (1u << d) | (1u << s2); break;
+        case VF_FLG: r.xuse = (1u << s1) | (1u << s2); break;
+        case VF_STRI: case VF_STRM:
+            r.xuse = (1u << s1) | (1u << s2);
+            if (fl & VXF_ELEN) r.guse = 5u;                                     // EAX, EDX
+            if (VX_FORM(in) == VF_STRI) r.gdef = 2u; else r.xdef = 1u;          // ECX, XMM0
+            break;
         default: break;
     }
     if (fl & VXF_FMA) r.xuse |= 1u << d;
@@ -453,7 +521,8 @@ GPUCC_VEC_HD inline VecDu vec_du(uint32_t d, uint32_t base, uint32_t aux) {
 }
 
 // The op writes a general register, as 32 bits with the upper half zero
-GPUCC_VEC_HD inline bool vec_zx32(uint32_t aux) { const uint32_t in = vec_insn_info(VX_AUX_INSN(aux)); return (VX_FORM(in) == VF_XG || VX_FORM(in) == VF_GR) && !VX_W(in); }
+GPUCC_VEC_HD inline bool vec_zx32(uint32_t aux) { const uint32_t in = vec_insn_info(VX_AUX_INSN(aux)); return (VX_FORM(in) == VF_XG || VX_FORM(in) == VF_GR || (VX_FORM(in) >= VF_GGG && VX_FORM(in) <= VF_GDG) || VX_FORM(in) == VF_STRI) && !VX_W(in); }
+GPUCC_VEC_HD inline bool vec_sets_flags(uint32_t aux) { return (VX_FLAGS(vec_insn_info(VX_AUX_INSN(aux))) & VXF_EFL) != 0u; }
 
 // A move of a whole vector between a register and memory, without alignment
 GPUCC_VEC_HD inline bool vec_is_plain_move(uint32_t aux) { const uint32_t k = VX_AUX_INSN(aux); return k >= VI_VMOVUPS_LD && k <= VI_VMOVDQU_ST; }
@@ -474,6 +543,23 @@ GPUCC_VEC_HD inline uint32_t vec_move_bytes(uint32_t aux) {
 // The same for all ops with a memory operand, at most the width of the vector
 GPUCC_VEC_HD inline uint32_t vec_mem_bytes(uint32_t aux) { const uint32_t w = vec_move_bytes(aux); return w ? w : 16u << VX_AUX_L(aux); }
 
+// Has the op an encoding of SSE? (Otherwise it is VEX even where the target has no AVX: a program asks for it behind a test of the processor.)
+GPUCC_VEC_HD inline bool vec_has_sse(uint32_t aux, uint32_t in) {
+    const uint32_t form = VX_FORM(in);
+    if (VX_AUX_L(aux) || (form >= VF_GGG && form <= VF_GDG)) return false;
+    if (VX_FLAGS(in) & VXF_FMA) return false;
+    if ((VX_FLAGS(in) & VXF_IS4) && form != VF_RVM) return false;
+    switch (VX_AUX_INSN(aux)) {
+        case VI_VBROADCASTSS: case VI_VBROADCASTSD: case VI_VEXTRACTF128: case VI_VEXTRACTI128: case VI_VPSLLVD: case VI_VPSRLVD: case VI_VPSRAVD: case VI_VPSLLVQ: case VI_VPSRLVQ:
+        case VI_VPBROADCASTB: case VI_VPBROADCASTW: case VI_VPBROADCASTD: case VI_VPBROADCASTQ: case VI_VPBLENDD: case VI_VCVTPH2PS: case VI_VCVTPS2PH:
+        case VI_VPERMILPS_I: case VI_VPERMILPD_I: case VI_VPERMILPS: case VI_VPERMILPD: case VI_VTESTPS: case VI_VTESTPD:
+        case VI_VMASKMOVPS_LD: case VI_VMASKMOVPD_LD: case VI_VPMASKMOVD_LD: case VI_VPMASKMOVQ_LD: return false;
+        case VI_VCMPPS: case VI_VCMPPD: case VI_VCMPSS: case VI_VCMPSD: return VX_AUX_IMM(aux) < 8u;
+        case VI_VMOVAPS: return false;        // (_mm256_zext*: the upper half becomes zero)
+        default: return true;
+    }
+}
+
 // Every operand of the op (r1 = d, r2 = base) that is general register (xm: XMM register) a becomes b; uses: only those that are read and not written
 GPUCC_VEC_HD inline void vec_rename(uint8_t& d, uint8_t& base, uint32_t& aux, uint32_t a, uint32_t b, bool xm, bool uses) {
     const uint32_t in = vec_insn_info(VX_AUX_INSN(aux)), form = VX_FORM(in);
@@ -483,33 +569,50 @@ GPUCC_VEC_HD inline void vec_rename(uint8_t& d, uint8_t& base, uint32_t& aux, ui
     if (xm) {
         const bool dx = form == VF_RVM || form == VF_RM || form == VF_VMI || form == VF_GX || form == VF_RVG || (form == VF_MR && !mem);
         if (!uses && dx && d == a) d = (uint8_t)b;
-        if (form == VF_RVM || form == VF_MR || form == VF_XG || form == VF_RVG || (form == VF_VMI && !mem)) s1();
-        if (((form == VF_RVM || form == VF_RM) && !mem) || form == VF_GR) s2();
+        if (form == VF_RVM || form == VF_MR || form == VF_XG || form == VF_RVG || form >= VF_FLG || (form == VF_VMI && !mem)) s1();
+        if (((form == VF_RVM || form == VF_RM) && !mem) || form == VF_GR || form >= VF_FLG) s2();
         // (without AVX the mask of a blend is always XMM0: vec_encode_sse)
-        if ((VX_FLAGS(in) & VXF_IS4) && !(aux & VX_LEGACY) && ((VX_AUX_IMM(aux) >> 4) & 15u) == a) aux = (aux & ~(15u << 20)) | (b << 20);
+        if ((VX_FLAGS(in) & VXF_IS4) && (!(aux & VX_LEGACY) || !vec_has_sse(aux, in)) && ((VX_AUX_IMM(aux) >> 4) & 15u) == a) aux = (aux & ~(15u << 20)) | (b << 20);
     } else {
-        if (!uses && (form == VF_XG || form == VF_GR) && d == a) d = (uint8_t)b;
-        if (mem && base == a) base = (uint8_t)b;
-        if ((mem && (aux & VX_IDX)) || (!mem && (form == VF_GX || form == VF_RVG))) s2();
+        const bool gp = form >= VF_GGG && form <= VF_GDG;
+        if (!uses && (form == VF_XG || form == VF_GR || gp) && d == a) d = (uint8_t)b;
+        if ((mem || form == VF_GGG) && base == a) base = (uint8_t)b;
+        if ((mem && (aux & VX_IDX)) || (!mem && (form == VF_GX || form == VF_RVG || gp))) s2();
     }
 }
-GPUCC_VEC_HD inline bool vec_is_fp_arith(uint32_t k) { return k == VI_VADDPS || k == VI_VMULPS || k == VI_VADDPD || k == VI_VMULPD; }
+GPUCC_VEC_HD inline bool vec_is_fma231(uint32_t k) { return k >= VI_VFMADD231PS && k <= VI_VFNMSUB231SD; }
+GPUCC_VEC_HD inline bool vec_is_fp_arith(uint32_t k) { return vec_is_fma231(k) || k == VI_VADDPS || k == VI_VMULPS || k == VI_VADDPD || k == VI_VMULPD; }
 // Can the second source of the op, a register, be 16 bytes of memory (or the part of them it reads)? comm: may the two sources change places?
 GPUCC_VEC_HD inline bool vec_takes_mem(uint32_t aux, bool& comm) {
     const uint32_t k = VX_AUX_INSN(aux), in = vec_insn_info(k), form = VX_FORM(in);
     comm = false;
-    if ((aux & VX_MEM) || (form != VF_RVM && form != VF_RM) || ((aux & VX_LEGACY) && (VX_FLAGS(in) & VXF_IS4))) return false;
+    if ((aux & VX_MEM) || (form != VF_RVM && form != VF_RM) || ((aux & VX_LEGACY) && !VX_AUX_L(aux) && (VX_FLAGS(in) & VXF_IS4))) return false;
     switch (k) {
         case VI_VMOVHLPS: case VI_VMOVLHPS: case VI_VMOVSS_RR: case VI_VMOVSD_RR: case VI_VINSERTPS:        // (other instructions with an operand in memory)
         case VI_VMOVUPS_LD: case VI_VMOVUPD_LD: case VI_VMOVDQU_LD: case VI_VMOVAPS: case VI_VMOVD_LD: case VI_VMOVQ_LD: case VI_VMOVSS_LD: case VI_VMOVSD_LD:
-        case VI_VMOVHPD_LD: case VI_VMOVLPD_LD: case VI_VLDDQU: case VI_VMOVNTDQA: return false;
+        case VI_VMOVHPD_LD: case VI_VMOVLPD_LD: case VI_VLDDQU: case VI_VMOVNTDQA:
+        case VI_VMASKMOVPS_LD: case VI_VMASKMOVPD_LD: case VI_VPMASKMOVD_LD: case VI_VPMASKMOVQ_LD: return false;
         case VI_VPADDB: case VI_VPADDW: case VI_VPADDD: case VI_VPADDQ: case VI_VPMULLW: case VI_VPMULLD: case VI_VPMULDQ: case VI_VPMULUDQ: case VI_VPMULHW: case VI_VPMULHUW:
         case VI_VPMULHRSW: case VI_VPMADDWD: case VI_VPAND: case VI_VPOR: case VI_VPXOR: case VI_VPCMPEQB: case VI_VPCMPEQW: case VI_VPCMPEQD: case VI_VPCMPEQQ:
         case VI_VPMINSB: case VI_VPMINSW: case VI_VPMINSD: case VI_VPMINUB: case VI_VPMINUW: case VI_VPMINUD: case VI_VPMAXSB: case VI_VPMAXSW: case VI_VPMAXSD:
         case VI_VPMAXUB: case VI_VPMAXUW: case VI_VPMAXUD: case VI_VPADDSB: case VI_VPADDSW: case VI_VPADDUSB: case VI_VPADDUSW: case VI_VPAVGB: case VI_VPAVGW: case VI_VPSADBW:
         case VI_VANDPS: case VI_VORPS: case VI_VXORPS: case VI_VANDPD: case VI_VORPD: case VI_VXORPD: comm = true; return true;
+        case VI_VFMADD231PS: case VI_VFMADD231PD: case VI_VFMSUB231PS: case VI_VFMSUB231PD: case VI_VFNMADD231PS: case VI_VFNMADD231PD: case VI_VFNMSUB231PS: case VI_VFNMSUB231PD:
         case VI_VADDPS: case VI_VMULPS: case VI_VADDPD: case VI_VMULPD: comm = true; return true;     // (which NaN comes out of two may differ: as for addsd)
         default: return true;
+    }
+}
+
+// Bytes the op reads when its last source is in memory (at most; the width of the vector for those not named here)
+GPUCC_VEC_HD inline uint32_t vec_src_bytes(uint32_t aux) {
+    const uint32_t k = VX_AUX_INSN(aux);
+    switch (k) {
+        case VI_VPMOVSXBW: case VI_VPMOVSXBD: case VI_VPMOVSXBQ: case VI_VPMOVSXWD: case VI_VPMOVSXWQ: case VI_VPMOVSXDQ:
+        case VI_VPMOVZXBW: case VI_VPMOVZXBD: case VI_VPMOVZXBQ: case VI_VPMOVZXWD: case VI_VPMOVZXWQ: case VI_VPMOVZXDQ:
+        case VI_VCVTDQ2PD: case VI_VCVTPS2PD: case VI_VCVTPH2PS: case VI_VINSERTF128: case VI_VINSERTI128:
+        case VI_VPSLLW_X: case VI_VPSRLW_X: case VI_VPSRAW_X: case VI_VPSLLD_X: case VI_VPSRLD_X: case VI_VPSRAD_X: case VI_VPSLLQ_X: case VI_VPSRLQ_X:
+        case VI_VPBROADCASTB: case VI_VPBROADCASTW: case VI_VPBROADCASTD: case VI_VPBROADCASTQ: case VI_VBROADCASTSS: case VI_VBROADCASTSD: return 16u;
+        default: return 16u << VX_AUX_L(aux);
     }
 }
 
@@ -537,12 +640,12 @@ GPUCC_VEC_HD inline void vec_modrm(A& a, uint32_t reg, uint32_t rm, bool mem, bo
 }
 // One instruction in the encoding of SSE: [prefix] [REX] 0F [38 / 3A] opcode, reg, rm or memory, [immediate]
 template <class A>
-GPUCC_VEC_HD inline void vec_sse1(A& a, uint32_t pp, uint32_t map, uint32_t W, uint32_t opc, uint32_t reg, uint32_t rm, bool mem, int32_t disp, uint32_t aux, bool has_imm) {
+GPUCC_VEC_HD inline void vec_sse1(A& a, uint32_t pp, uint32_t map, uint32_t W, uint32_t opc, uint32_t reg, uint32_t rm, bool mem, int32_t disp, uint32_t aux, bool has_imm, bool byte_rm = false) {
     const bool idx = mem && (aux & VX_IDX) != 0u;
     const uint32_t s2 = VX_AUX_S2(aux), X = idx ? (s2 >> 3) & 1u : 0u;
     if (pp) a.emit8(pp == 1u ? 0x66 : pp == 2u ? 0xF3 : 0xF2);
     const uint32_t rex = (W << 3) | (((reg >> 3) & 1u) << 2) | (X << 1) | ((rm >> 3) & 1u);
-    if (rex) a.emit8((uint8_t)(0x40u | rex));
+    if (rex || byte_rm) a.emit8((uint8_t)(0x40u | rex));
     a.emit8(0x0F);
     if (map == 2u) a.emit8(0x38); else if (map == 3u) a.emit8(0x3A);
     a.emit8((uint8_t)opc);
@@ -563,7 +666,6 @@ GPUCC_VEC_HD inline void vec_encode_sse(A& a, uint32_t d, uint32_t base, int32_t
         vec_sse1(a, 0u, 1u, 0u, 0x28u, d, 15u, false, 0, 0u, false);
         return;
     }
-    if (VX_AUX_L(aux) || (VX_FLAGS(in) & (VXF_FMA | VXF_IS4))) { a.emit8(0x0F); a.emit8(0x0B); return; }
     auto mov = [&](uint32_t to, uint32_t from) { if (to != from) vec_sse1(a, 0u, 1u, 0u, 0x28u, to, from, false, 0, 0u, false); };
     if (mem && (form == VF_RVM || form == VF_RM) && vec_move_bytes(aux) == 0u) {          // (the moves say how much they read)
         const bool scalar = pp >= 2u && map == 1u && opc != 0x5Bu && (opc == 0xC2u || (opc >= 0x51u && opc <= 0x5Fu));     // (0x5B: cvttps2dq)
@@ -575,7 +677,7 @@ GPUCC_VEC_HD inline void vec_encode_sse(A& a, uint32_t d, uint32_t base, int32_t
             mov(d, s1);
             vec_sse1(a, pp, map, W, opc, d, mem ? base : s2, mem, disp, aux, imm); break;
         case VF_RM: case VF_GX: case VF_GR: vec_sse1(a, pp, map, W, opc, d, mem ? base : s2, mem, disp, aux, imm); break;
-        case VF_MR: case VF_XG: vec_sse1(a, pp, map, W, opc, s1, mem ? base : d, mem, disp, aux, imm); break;
+        case VF_MR: case VF_XG: case VF_FLG: case VF_STRI: case VF_STRM: vec_sse1(a, pp, map, W, opc, s1, mem ? base : form >= VF_FLG ? s2 : d, mem, disp, aux, imm); break;
         case VF_VMI: mov(d, s1); vec_sse1(a, pp, map, W, opc, VX_DIGIT(in), d, false, 0, aux, imm); break;
         default: if (map == 0u) vec_sse1(a, 0u, 1u, 0u, opc, VX_DIGIT(in), base, mem, disp, aux, false); break;       // (vzeroupper: nothing)
     }
@@ -586,14 +688,23 @@ template <class A>
 GPUCC_VEC_HD inline void vec_encode(A& a, uint32_t d, uint32_t base, int32_t disp, uint32_t aux) {
     const uint32_t in = vec_insn_info(VX_AUX_INSN(aux));
     if (!in) { a.emit8(0x0F); a.emit8(0x0B); return; }   // ud2: not an instruction of this table
-    if (aux & VX_LEGACY) { vec_encode_sse(a, d, base, disp, aux, in); return; }
-    const uint32_t s1 = VX_AUX_S1(aux), s2 = VX_AUX_S2(aux), form = VX_FORM(in);
+    const uint32_t s1 = VX_AUX_S1(aux), s2 = VX_AUX_S2(aux), form = VX_FORM(in), fl = VX_FLAGS(in);
+    if (fl & VXF_NOVEX) {
+        if (VX_DIGIT(in) == 2u) a.emit8(0x66);
+        vec_sse1(a, VX_PP(in), VX_MAP(in), VX_W(in), VX_OPC(in), d, s2, false, 0, aux, false, VX_DIGIT(in) == 1u && s2 >= 4u);
+        return;
+    }
+    if ((aux & VX_LEGACY) && vec_has_sse(aux, in)) { vec_encode_sse(a, d, base, disp, aux, in); return; }
     const bool mem = (aux & VX_MEM) != 0u;
     uint32_t reg = 0u, vvvv = 0u, rm = 0u;
     switch (form) {
         case VF_RVM: reg = d; vvvv = s1; rm = mem ? base : s2; break;
         case VF_RM:  reg = d; rm = mem ? base : s2; break;
-        case VF_MR:  reg = s1; rm = mem ? base : d; break;
+        case VF_MR:  reg = s1; rm = mem ? base : d; if (fl & VXF_IS4) vvvv = (VX_AUX_IMM(aux) >> 4) & 15u; break;
+        case VF_GGG: reg = d; vvvv = base; rm = s2; break;
+        case VF_GG:  reg = d; rm = s2; break;
+        case VF_GVM: reg = VX_DIGIT(in); vvvv = d; rm = s2; break;
+        case VF_FLG: case VF_STRI: case VF_STRM: reg = s1; rm = s2; break;
         case VF_VMI: reg = VX_DIGIT(in); vvvv = d; rm = mem ? base : s1; break;
         case VF_GX:  reg = d; rm = s2; break;
         case VF_XG:  reg = s1; rm = d; break;

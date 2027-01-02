@@ -417,6 +417,7 @@ inline __host__ __device__ uint32_t inl5_ir_allow(uint32_t cf, uint32_t toks, bo
 static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
 static constexpr uint32_t UNR_VEC_TRIP = 16u;       // ... when the body has intrinsics on vectors (the rounds of a cipher)
 static constexpr uint32_t UNR_ARR_TOKS = 1280u;     // ... when the body subscripts a local array by the counter
+static constexpr uint32_t UNR_VEC_TOKS = 2048u;     // ... when it has intrinsics, whose macros are many tokens for one instruction
 static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out
 // Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
 enum InlFact : uint32_t {
