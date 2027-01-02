@@ -133,6 +133,12 @@ gcc -O1 -fwrapv -fno-strict-aliasing -w $T/index.c -o $W/ix.gcc && $W/ix.gcc > $
 GPUCC_VECTOR_INDEX=0 GPUCC_VECTOR_DOWN=0 cc -fvectorize-report $T/index.c -o $W/ix.off; [ -x $W/ix.off ] && timeout 60 $W/ix.off | cmp -s - $W/ix.ref && ! grep -qE "index temporar|from the lowest" $W/cc.err && ok "the same with the switches off" || bad "index temporaries, off"
 for k in 1 2 3; do python3 $T/fuzz_index.py $k 60 > $W/fi$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fi$k.c -o $W/fi.gcc && $W/fi.gcc > $W/fi.ref
   rm -f $W/fi.vec; cc $W/fi$k.c -o $W/fi.vec && timeout 60 $W/fi.vec | cmp -s - $W/fi.ref && ok "60 random loops with index temporaries or counting down, seed $k" || bad "60 random loops with index temporaries, seed $k"; done
+# 7b3. questions about the counter asked only where the answer changes: every y_ function is cut, no n_ function
+gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/cut.c -o $W/cut.gcc && $W/cut.gcc > $W/cut.ref; cc -fvectorize-report $T/cut.c -o $W/cut.vec; cp $W/cc.err $W/cut.rep
+[ -x $W/cut.vec ] && timeout 60 $W/cut.vec | cmp -s - $W/cut.ref && [ "$(grep -o "rangecut: input 0: y_[a-z]*" $W/cut.rep | sort -u | wc -l)" = 17 ] && ! grep -q "rangecut: input 0: n_" $W/cut.rep && ok "range cutting: equal to gcc, the right loops" || bad "range cutting"
+GPUCC_RANGECUT=0 cc -fvectorize-report $T/cut.c -o $W/cut.off; [ -x $W/cut.off ] && timeout 60 $W/cut.off | cmp -s - $W/cut.ref && ! grep -q "rangecut:" $W/cc.err && ok "range cutting, off" || bad "range cutting, off"
+for k in 1 2 3; do python3 $T/fuzz_cut.py $k 30 > $W/fc$k.c; gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $W/fc$k.c -o $W/fc.gcc && $W/fc.gcc > $W/fc.ref
+  rm -f $W/fc.vec; cc $W/fc$k.c -o $W/fc.vec && timeout 60 $W/fc.vec | cmp -s - $W/fc.ref && ok "30 random functions with questions about counters, seed $k" || bad "30 random functions with questions about counters, seed $k"; done
 # 7c. stepped pointers, structure members, plain char (signed and unsigned)
 for t in walk member char counter lap constbound ahead masknum bytes; do
   gcc -O1 -fwrapv -fno-strict-aliasing -ffp-contract=off -w $T/$t.c -o $W/wm.gcc -lm && $W/wm.gcc > $W/wm.ref; GPUCC_VECTOR_SCAN=1 cc -fvectorize-report $T/$t.c -lm -o $W/wm.vec; cp $W/cc.err $W/$t.rep
