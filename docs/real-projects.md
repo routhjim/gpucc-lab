@@ -48,3 +48,8 @@ Left, in the order of use as far as it is known:
 3. An undefined weak symbol in a file that also has real asm statements comes out strong: the part that goes through `as` names it without `.weak` (`MiniAliasDesc` in `src/host_asm_emit.hpp` would be the place).
 4. `__builtin_object_size` for local and global arrays; `__builtin_addc`, `__builtin_cpu_supports`, `__builtin_setjmp`.
 5. x264, oggenc, mafft and spiff with their own makefiles were not built.
+6. Lua against gcc -O3 (`fib(32)`): instructions 1.28, cycles 1.17 with computed goto. Two things are known, neither begun: most handlers jump to
+   the shared dispatcher, whose four instructions could be copied to the jump when the code is laid out (about -2%); and values of a handler
+   such as `ra` go through the frame, because a register is given out for the whole function (`docs/computed-goto.md`).
+7. zstd decompression (+48% instructions, +45% cycles against gcc -O3): not begun. The places are `ZSTD_decompressSequences_body`,
+   `ZSTD_execSequence` and the Huffman loops.
