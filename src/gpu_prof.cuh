@@ -123,11 +123,11 @@ __host__ __device__ inline uint64_t prof_site_key(uint64_t name_hash, uint32_t k
 __host__ __device__ inline bool prof_inline_hot(const ProfEnv& p, const ProfEnt* pe) {
     return pe && pe->heat >= PROF_HEAT_WARM && (p.inl_max_work == 0u || pe->bias <= p.inl_max_work);
 }
-// The odds of a conditional jump in one byte, 128 + 10 ln(p / (1 - p)); 0 = not known. The other way: 256 - x.
+// The odds of a conditional jump in one byte, 128 + 10 ln(p / (1 - p)); 0 = not known, 1 = never, 255 = always. The other way: 256 - x.
 inline uint32_t prof_odds(uint64_t yes, uint64_t no) {
-    if (yes + no == 0) return 0;
-    const double z = 10.0 * log(((double)yes + 0.01) / ((double)no + 0.01));
-    return (uint32_t)(128.5 + (z < -127.0 ? -127.0 : z > 127.0 ? 127.0 : z));
+    if (yes == 0 || no == 0) return yes ? 255u : no ? 1u : 0u;
+    const double z = 10.0 * log((double)yes / (double)no);
+    return (uint32_t)(128.5 + (z < -126.0 ? -126.0 : z > 126.0 ? 126.0 : z));
 }
 // How often a case is reached, in one byte: 4 log2(count) + 2; 1 = never, 0 = not known.
 inline uint32_t prof_weight(uint64_t n) { return n ? (uint32_t)(2.5 + 4.0 * log2((double)n)) : 1u; }

@@ -2306,8 +2306,9 @@ struct FuncCompilerT {
         return s;
     }
     __device__ __noinline__ void sw_odds(uint32_t j, float yes, float no) {
-        const float z = 128.5f + 10.0f * logf((yes + 0.01f) / (no + 0.01f));
-        a.mark_odds(j, (uint32_t)(z < 1.0f ? 1.0f : z > 255.0f ? 255.0f : z));
+        if (yes == 0.0f || no == 0.0f) { a.mark_odds(j, yes != 0.0f ? 255u : no != 0.0f ? 1u : 0u); return; }
+        const float z = 128.5f + 10.0f * logf(yes / no);
+        a.mark_odds(j, (uint32_t)(z < 2.0f ? 2.0f : z > 254.0f ? 254.0f : z));
     }
     // One comparison (or range check) and jump per recorded case, RAX = the switch value
     __device__ __noinline__ void sw_case_chain(uint32_t from, uint32_t cnt, uint32_t def_w = 0u) {

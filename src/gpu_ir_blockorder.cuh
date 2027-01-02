@@ -146,7 +146,7 @@ __host__ __device__ __forceinline__ int obo_arm(const OboA& a, uint32_t x, uint3
 // The logarithm of the odds that the jump at the end of block b is taken, in 1/32.
 __host__ __device__ __forceinline__ int obo_odds(const IrOp* __restrict__ ops, const OboA& a, uint32_t b) {
     const uint32_t t = a.TG[b], s = a.next(b);
-    if (ops[a.TO[b]].r2) return ((int)ops[a.TO[b]].r2 - 128) * 16 / 5;      // measured (-fprofile-use)
+    if (const int r = ops[a.TO[b]].r2) return r == 1 ? -1000 : r == 255 ? 1000 : (r - 128) * 16 / 5;      // measured (-fprofile-use); never, always
     if (t >= a.nb || s >= a.nb) return 0;
     if (t <= b) return OBO_BACK;
     int z = 1 + obo_arm(a, t, s) - obo_arm(a, s, t);
