@@ -142,6 +142,8 @@ A first version walked to an aligned address one element at a time and left the 
   second place, not the length of the whole computation: a first version kept `i + 1`, which is one `lea`, and the index of a round of SHA-256 cost mbedtls 3%. Copies count nothing.
 - The loop stage hoists `&a[i].x`, `&a[i].y`, ... one by one. Of slots written once, in the same run, with values that differ by a constant, one stays, and the constant goes into the accesses.
 
+- Products with a constant, shifts by `cl` and `xor` count as plain operations since the evening of 2027-01-01: `(b & M << (j + i * 6)) == M << (j + i * 6)` (FreeBench fourinarow) -18% instructions.
+
 lavaMD: 35535 -> 28456 million instructions, 7827 -> 6843 million cycles (gcc 6482; one pointer per struct in the source gave 6882). Floating-point values are not covered, nor anything across a label.
 
 ## zstd: where the cycles go (2027-01-01)

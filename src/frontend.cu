@@ -7,6 +7,7 @@
 #include "gpu_nest_rewrite.hpp"
 #include "gpu_vec_rewrite.hpp"
 #include "gpu_range_cut.hpp"
+#include "gpu_const_array.hpp"
 #include "clone_rewrite.hpp"
 #include "idle_rewrite.hpp"
 #include "onecall_rewrite.hpp"
@@ -233,7 +234,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
     vo.members = (g_vectorize_mode & 4096) == 0;
     vo.counter = (g_vectorize_mode & 8192) == 0;
     vo.lap = (g_vectorize_mode & 16384) == 0;
-    vo.ahead = (g_vector_near_mode & 1) != 0; vo.restr = (g_vector_near_mode & 2) != 0; vo.rows = (g_vector_near_mode & 8) != 0; vo.unit = (g_vector_near_mode & 16) != 0; if (g_vector_near_mode & 4) vo.min_vectors = 1;
+    vo.ahead = (g_vector_near_mode & 1) != 0; vo.restr = (g_vector_near_mode & 2) != 0; vo.rows = (g_vector_near_mode & 8) != 0; vo.unit = (g_vector_near_mode & 16) != 0; vo.reroll = (g_vector_near_mode & 64) != 0; if (g_vector_near_mode & 4) vo.min_vectors = 1;
     vo.index = (g_vectorize_mode & 131072) == 0;
     vo.down = (g_vectorize_mode & 262144) == 0;
     vo.outer = (g_vectorize_mode & 524288) == 0;
@@ -253,6 +254,9 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
         std::vector<gpucc_vec::Tok> toks;
         std::vector<std::string> crep;
         const bool fine = t.error_code == 0 && t.pp_len > 0;
+        std::string tabs;      // tables in functions that are only read (GPUCC_VECTOR_NEAR bit 32)
+        const int nt = fine && (g_vector_near_mode & 32) ? gpucc_carr::rewrite(src, tabs, &toks) : 0;
+        if (nt > 0) { src = tabs; if (g_vectorize_mode & 2) fprintf(stderr, "gpucc: tables: input %u: %d local array(s) built once\n", t.tu_id, nt); }
         const int nc = fine && !(g_vectorize_mode & 1024) ? gpucc_clone::rewrite(src, copies, gpucc_clone::Options(), (g_vectorize_mode & 2) ? &crep : nullptr, &toks) : 0;
         if (nc > 0) src = copies;
         for (auto& r : crep) fprintf(stderr, "gpucc: clone: input %u: %s\n", t.tu_id, r.c_str());
@@ -265,7 +269,7 @@ static void vectorize_rewrite_pp(TokenStreamSoA& ts, TuDesc* d_tus, uint32_t num
         for (auto& r : rep) fprintf(stderr, "gpucc: vectorize: input %u: %s\n", t.tu_id, r.c_str());
         at = t.pp_off + t.pp_len;
         t.pp_off = (uint32_t)out.size();
-        if (n > 0) { out += piece; changed++; } else { out.append(src); changed += nc > 0 || nr > 0; }
+        if (n > 0) { out += piece; changed++; } else { out.append(src); changed += nt > 0 || nc > 0 || nr > 0; }
         t.pp_len = (uint32_t)out.size() - t.pp_off;
     }
     if (!changed) return;

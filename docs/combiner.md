@@ -108,6 +108,10 @@ register of the test, `mov c,a ; and m,a` becomes `test m,c` behind the arms, or
 | the same with `x` the value the arms change (`if (crc & 1) crc = crc >> 1 ^ P; else crc >>= 1;`) | a bit of a loop counter (`if (i & 1)`): the predictor learns it |
 | | what `-fprofile-use` measured to go one way |
 
+Where the value comes from is looked for in the text in front of the test, through joins and other branches (`GPUCC_BITSEL=1`: only in the same run of code): it is a guess about data, no proof. In `if (d & 4) v += s; if (d & 2) v += s >> 1; if (d & 1) ..` the
+second test stands behind the join of the first. The sum goes into a register of its own by `lea`, and that register may be one the function saves anyway, the temporary of the arm, or the one that was tested.
+MiBench adpcm (speech decoder): wrong guesses 10.9 to 5.9 million, cycles -27%. One of its branches stays, for want of a register.
+
 Measured, million (one machine, shared with other work):
 
 | program | cycles, off / on | wrong guesses, off / on | gcc -O3 |

@@ -550,6 +550,33 @@ Plain `char` is taken as `signed char` (or `unsigned char`); the guard asks the 
 
 sgefa (LLVM's MultiSource): 3.17 -> 0.84 of gcc -O3.
 
+## Reads ahead of the store, `restrict`, rows, short loops (`GPUCC_VECTOR_NEAR`, on)
+
+Found by comparing the slowest of 174 programs with gcc -O3 (2027-01-01). One bit each; `GPUCC_VECTOR_NEAR=0` turns all of them off, without a bit that one.
+
+| bit | what | example |
+|---|---|---|
+| 1 | a loop may read ahead of its stores, or behind them | `a[i] = a[i + 1]` (an element taken out of an array), `x[i] = y[i + m]` in one buffer |
+| 2 | two pointers declared `restrict` need no question about overlap, nor does such a pointer beside an array with a name | |
+| 4 | the vector loop is entered from one whole vector on, not two | loops of 8 to 15 `float` |
+| 8 | rows through pointers in any loop along the row | `s->m[k][i]` with `float **m`, `m[i][j] += m[i - 1][j]` |
+| 16 | a loop of its own for a step of 1 | `for (i = a; i < n; i += s)`, `y[i * s] += x[i]` |
+| 32 | tables in functions are built once (`src/gpu_const_array.hpp`) | `int m[] = {7, 0, 1, ..}; return m[i];` |
+| 64 | 4, 8, .. statements alike are a loop of constant count | `r[0] = a[0] * s; r[1] = a[1] * s; ..` |
+
+**Order of reads and stores** (`order_need()`). Within one pass the statements run in the order of the source, each for all elements of the pass. Two accesses to the same place from different steps, one of them a store, keep their order
+if the one that stands first in the body is ahead: `a[i] = a[i + 1]` reads every element before any pass stores it; in `a[i] = x; s = a[i - 1]` it is stored already. So where the ranges overlap it is enough that the first
+access starts at the higher address, or the same one. The question at run time is then `D <= R || R + n <= D` instead of three compares, and at a constant distance there is none. Not for elements of different size, stores under a condition, loops that count down,
+lanes of bytes; the last vector does not overlap the one before when ranges may overlap.
+
+**Rows.** The pointer to the row is read in front of the loop, so it must not be among what the loop stores: its place is one more range in the guard.
+
+**Step of 1** (`unit_step()`) and **statements alike** (`reroll()`) are proposals like the exchange of nests: text that is scanned again and taken back when no vector loop comes of it, for statements alike also when that loop would have to ask about overlap.
+
+**Tables.** The initialiser holds at least 9 numbers and nothing else, every use of the name is a whole element that is read, and a subscript is not a constant.
+
+Tests: `tests/hip/vector/ahead.c`, `unit.c`, `reroll.c`, `tests/hip/localtable.c` (with look-alikes), random programs `fuzz_ahead.py`. Gains: [hunt.md](hunt.md), "The slowest groups".
+
 ## Structure members (`GPUCC_VECTOR_MEMBERS`, on)
 
 `s->n`, `s->in.row[i]`, `g.tab[i]` are read like variables and arrays. The rewriter keeps a table of the structures a file defines; the types

@@ -61,6 +61,7 @@ struct Options {
     bool interchange = true;   // loop nests: move the loop that walks the rows inside (behind a run-time test), see nest()
     bool lap = true;           // the remainder as one vector that overlaps the last one (GPUCC_VECTOR_LAP=0: off)
     bool ahead = true;         // a loop may read ahead of its stores (`a[i] = a[i + 1]`) or behind them, see order_need() (GPUCC_VECTOR_NEAR bit 1)
+    bool reroll = true;        // four statements alike, `r[0] = ..; r[1] = ..;`, as one vector, see reroll() (GPUCC_VECTOR_NEAR bit 64)
     bool unit = true;          // `i += s`, `a[i * s]`: a loop of its own for s == 1, see unit_step() (GPUCC_VECTOR_NEAR bit 16)
     bool rows = true;          // `m[i][j]` along j with m a list of pointers to rows (GPUCC_VECTOR_NEAR bit 8)
     bool restr = true;         // two pointers declared `restrict` lead to different elements (GPUCC_VECTOR_NEAR bit 2)
@@ -362,7 +363,7 @@ public:
     std::vector<std::pair<size_t, std::string>> adds;       // text that goes in at a place: in front of and behind the loop over the rows (row_pre)
     std::string row_pre; uint32_t row_t0 = 0, row_t1 = 0;
     // An interchanged nest: what replaces it, and where in that text the new inner loop begins.
-    struct NestRep { uint32_t t0, t1; std::string text; size_t inner_rel; uint32_t inner_for_off; std::string fn, outer, inner, what; bool split = false, walk = false, direct = false, order = false, big = false; size_t orig_rel = 0; };
+    struct NestRep { uint32_t t0, t1; std::string text; size_t inner_rel; uint32_t inner_for_off; std::string fn, outer, inner, what; bool split = false, walk = false, free = false, direct = false, order = false, big = false; size_t orig_rel = 0; };
     std::vector<NestRep> nest_reps;
     uint32_t tok_off(uint32_t i) const { return T[i].off; }
     uint32_t tok_end(uint32_t i) const { return T[i].off + T[i].len; }
@@ -511,6 +512,10 @@ public:
                 if (opt.tight && opt.interchange && !fn_asm && is(i, "do") && is(i + 1, "{")) {
                     NestRep nr;
                     if (countdown(i, fend, nr)) { nr.fn = fname; i = nr.t1; nest_reps.push_back(nr); continue; }
+                }
+                if (opt.reroll && opt.interchange && !fn_asm && is(i + 1, "[") && is_name(i) && (is(i - 1, ";") || is(i - 1, "{") || is(i - 1, "}"))) {
+                    NestRep nr;
+                    if (!kept(i) && reroll(i, fend, nr)) { nr.fn = fname; i = nr.t1; nest_reps.push_back(nr); continue; }
                 }
                 if (opt.scan && !fn_asm && (is(i, "while") || is(i, "for")) && !(i > 0 && is(i - 1, "}") && is(i, "while") && do_tail(i))) {
                     std::string text, what; uint32_t end = 0;
@@ -3058,6 +3063,56 @@ private:
     }
     // `for (i = a; i < n; i += s) ..`, `for (..; i++) y[i * s] = ..` with s a local number: in most calls s is 1. `if (s == 1)` the loop with 1 in its place,
     // which has elements next to each other, `else` the loop as it was.
+    // `r[0] = a[0] * s + b[0]; r[1] = a[1] * s + b[1]; ..`, 4, 8, .. statements that differ in the numbers of last subscripts only, which go up by one: a loop of
+    // constant count, which becomes vectors like any other. Taken back when that needs a question about overlap: it would cost what the vector saves.
+    bool reroll(uint32_t i, uint32_t fend, NestRep& out) const {
+        uint32_t e = i + 1;
+        while (e < fend && e - i < 160 && !is(e, ";") && !is(e, "{") && !is(e, "}")) e++;
+        const uint32_t len = e + 1 - i;
+        if (!is(e, ";") || len < 10 || (uint64_t)i + 4ull * len > fend) return false;
+        for (uint32_t k = 1; k < 4; k++) if (T[i + k * len].kind != T_ID || tx(i + k * len) != tx(i) || !is(i + k * len + len - 1, ";")) return false;
+        auto num = [&](uint32_t t) { const std::string_view v = tx(t); if (T[t].kind != T_NUM || v.size() > 6 || (v.size() > 1 && v[0] == '0')) return -1l; long x = 0; for (char c : v) { if (c < '0' || c > '9') return -1l; x = x * 10 + (c - '0'); } return x; };
+        std::vector<uint32_t> up;                   // places of the numbers that go up
+        uint32_t eq = 0; int ops = 0, loads = 0;
+        for (uint32_t j = 0; j < len; j++) {
+            const uint32_t t = i + j;
+            if (is(t, "++") || is(t, "--") || T[t].kind == T_STR || (T[t].kind == T_PUNCT && assign_op(t) && eq)) return false;
+            if (T[t].kind == T_ID && is(t + 1, "(")) return false;
+            if (T[t].kind == T_PUNCT && assign_op(t)) { eq = j; ops += !is(t, "="); }
+            if (eq && j > eq && (is(t, "+") || is(t, "-") || is(t, "*") || is(t, "/")) && !is(t - 1, "[")) ops++;
+            if (tx(t) == tx(t + len)) { for (uint32_t k = 2; k < 4; k++) if (tx(t) != tx(t + k * len)) return false; continue; }
+            const long c = num(t);
+            if (c < 0 || !is(t - 1, "[") || !is(t + 1, "]") || is(t + 2, "[")) return false;
+            for (uint32_t k = 1; k < 4; k++) if (num(t + k * len) != c + (long)k) return false;
+            up.push_back(j); loads += eq != 0;
+        }
+        if (!eq || up.empty() || up[0] > eq || !loads || !ops) return false;
+        uint32_t n = 4;
+        for (; n < 16 && (uint64_t)i + (n + 1ull) * len <= fend; n++) {
+            bool same = true; size_t u = 0;
+            for (uint32_t j = 0; j < len && same; j++) {
+                if (u < up.size() && up[u] == j) { same = num(i + n * len + j) == num(i + j) + (long)n; u++; } else same = tx(i + n * len + j) == tx(i + j);
+            }
+            if (!same) break;
+        }
+        n &= ~3u;
+        const std::string v = "__gvk" + std::to_string(T[i].off);
+        std::string b = "{ ";
+        out.inner_rel = b.size();
+        b += "for (int " + v + " = 0; " + v + " < " + std::to_string(n) + "; " + v + "++) ";
+        size_t u = 0;
+        for (uint32_t j = 0; j < len; j++) {
+            const uint32_t t = i + j;
+            if (u < up.size() && up[u] == j) { const long c = num(t); b += c ? v + " + " + std::to_string(c) : v; u++; } else b += std::string(tx(t));
+            if (T[t].kind == T_ID && T[t + 1].kind != T_PUNCT) b += ' ';
+            else b += s.substr(tok_end(t), tok_off(t + 1) - tok_end(t)).find('\n') == std::string::npos ? std::string(s.substr(tok_end(t), tok_off(t + 1) - tok_end(t))) : std::string(" ");
+        }
+        b += " }";
+        out.t0 = i; out.t1 = i + n * len; out.text = b; out.inner_for_off = T[i].off; out.inner = v; out.outer = v; out.walk = true; out.free = true;
+        out.what = std::to_string(n) + " statements alike";
+        return true;
+    }
+    bool assign_op(uint32_t t) const { return tx(t).back() == '=' && !is(t, "==") && !is(t, "!=") && !is(t, "<=") && !is(t, ">="); }
     bool unit_step(uint32_t i, uint32_t fe, NestRep& out) {
         if (!is(i + 1, "(") || fe - i > 1500) return false;
         const uint32_t lp = i + 1, rp = match_close(lp);
@@ -4853,10 +4908,13 @@ private:
         // (nor can a pointer the caller passed, never changed here, lead to an array that this call made)
         auto distinct = [&](const std::string& a, const Sym& sa, const std::string& b, const Sym& sb) {
             auto arr = [](const Sym& y) { return y.dims > 0 && !y.param && y.ptr == 0 && !y.path; };
-            auto given = [&](const std::string& n, const Sym& y) { return opt.tight && y.param && y.ptr + y.dims == 1 && !assigned.count(n) && !addr_taken.count(n); };
+            auto given = [&](const std::string& n, const Sym& y) { return opt.tight && y.param && (y.ptr + y.dims == 1 || (opt.reroll && !y.ptr && y.dims > 1)) && !assigned.count(n) && !addr_taken.count(n); };
             if ((arr(sa) && sa.local && given(b, sb)) || (arr(sb) && sb.local && given(a, sa))) return true;
             // (what is stored through one `restrict` pointer is not read or stored through another one, as long as both live)
             if (opt.restr && a != b && sa.restr && sb.restr && sa.ptr == 1 && sb.ptr == 1 && !sa.dims && !sb.dims && !sa.path && !sb.path && sa.local && sb.local) return true;
+            // (nor what has a name: an access by name is not one through the pointer)
+            auto only = [&](const Sym& y, const Sym& z) { return opt.restr && arr(y) && z.restr && z.ptr == 1 && !z.dims && !z.path && z.local; };
+            if (a != b && (only(sa, sb) || only(sb, sa))) return true;
             return a != b && arr(sa) && arr(sb) && (sa.local || sb.local);
         };
         std::string ov;
@@ -5528,7 +5586,7 @@ inline int rewrite(std::string_view src, std::string& out, const Options& opt, s
             if (nr.split) continue;
             const std::string tag = " @" + std::to_string(spans[x].mid_b + nr.inner_rel);
             bool vec = false;
-            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos && line.find(IN_ORDER) == std::string::npos;      // (a sum in order is not worth an exchange)
+            for (auto& line : rep2) vec |= line.size() > tag.size() && line.compare(line.size() - tag.size(), tag.size(), tag) == 0 && line.find(" elements per vector") != std::string::npos && (!nr.free || line.find(", 0 overlap test") != std::string::npos) && line.find(IN_ORDER) == std::string::npos;      // (a sum in order is not worth an exchange)
             if (!vec && nr.order && nr.big) continue;            // (worth it for the cache alone: it only runs when the matrix is large)
             if (!vec && nr.order && (opt.order & 16)) { big.push_back(spans[x].orig_b); continue; }
             if (!vec) drop.push_back(spans[x].orig_b);
