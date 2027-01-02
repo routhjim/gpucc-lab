@@ -182,7 +182,7 @@ void gpu_frontend_set_kernels(const std::vector<gpucc_gk::Entry>* entries, int m
 // of loop nests.
 // Applies to the gpu_run_frontend calls that follow.
 void gpu_frontend_set_vectorize(int mode);
-void gpu_frontend_set_rangecut(int mode);      // gpu_range_cut.hpp: 1 edges, 2 groups
+void gpu_frontend_set_rangecut(int mode);      // gpu_range_cut.hpp: 1 edges, 2 groups, 4 choices that do not change
 void gpu_frontend_set_vector_near(int mode);   // gpu_vec_rewrite.hpp: 1 reads ahead of stores, 2 restrict, 4 one vector is enough
 void gpu_frontend_set_unsigned_char(bool on);   // before the first file is lexed
 

@@ -11,6 +11,7 @@
 // is mostly right. The compiler does not see the data, so only conditions that look like data are taken:
 //   - a test of one bit: `and` / `test` of two different values, or of a value and a power of two, read by == 0 or != 0 only;
 //   - the value tested was loaded from memory just before (not a scalar of the frame), or it is the value that the arms change (crc);
+//     or the arm does nothing but set one bit (`if (carry) x |= 1;`);
 //     a bit of a loop counter (`if (i & 1)`), a null test, a limit, an error code keep their branch.
 // The arms: up to OBS_ARM ops without effects, in one result register; no load but of a scalar in the frame, nothing slow.
 // Decisions first, by every lane on the unchanged code, then the rewriting.
@@ -154,10 +155,46 @@ __device__ __noinline__ bool obs_bit(const IrOp* ops, uint32_t n, uint32_t c_s, 
     }
     return (w & result) != 0u;
 }
+// `if (carry) x |= 1;`: an arm that only sets one bit of its result. What decides it is data, whatever it is compared with.
+__device__ __noinline__ bool obs_setbit(const IrOp* arm, uint32_t k) {
+    uint32_t sets = 0u;
+    for (uint32_t a = 0u; a < k; a++) switch (arm[a].op) {
+        case IR_OR_RI64: case IR_OR_RI32: {
+            const uint64_t v = arm[a].op == IR_OR_RI32 ? (uint64_t)(uint32_t)arm[a].imm : arm[a].imm;
+            if (v == 0ull || (v & (v - 1ull)) != 0ull) return false;
+            sets++; break;
+        }
+        case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSX_RR8: case IR_MOVZX_RR8: case IR_MOVSX_RR16: case IR_MOVZX_RR16: case IR_MOVSXD_RR: break;
+        default: return false;
+    }
+    return sets == 1u;
+}
+// `if (x * x + y * y < 1.0) n++;`: a count of how often two floating-point numbers compare so. Only when R is no part of an address nearby: there the branch lets
+// the next load start before the comparison is done.
+__device__ __noinline__ bool obs_counts(const IrOp* ops, uint32_t n, uint32_t c_s, uint32_t i, const IrOp* arm, uint32_t k, uint8_t R) {
+    const uint32_t fi = obs_prev(ops, c_s, i, n, false);
+    if (fi == n || (ops[fi].op != IR_UCOMISD && ops[fi].op != IR_UCOMISS && ops[fi].op != IR_UCOMISD_XM && ops[fi].op != IR_UCOMISS_XM)) return false;
+    uint32_t steps = 0u;
+    for (uint32_t a = 0u; a < k; a++) {
+        const int64_t v = (int64_t)(int32_t)(uint32_t)arm[a].imm;
+        switch (arm[a].op) {
+            case IR_ADD_RI64: case IR_ADD_RI32: case IR_SUB_RI64: case IR_SUB_RI32: if (v != 1 && v != -1) return false; steps++; break;
+            case IR_LEA: case IR_LEA32: if (ir_has_idx(arm[a]) || (v != 1 && v != -1)) return false; steps++; break;
+            case IR_MOV_RR64: case IR_MOV_RR32: case IR_MOVSXD_RR: break;
+            default: return false;
+        }
+    }
+    if (steps != 1u) return false;
+    for (uint32_t x = i > 200u ? i - 200u : 0u; x < n && x < i + 200u; x++) {
+        const IrOp q = ops[x];
+        if (ir_is_mem_op(q.op) && ((o2m_kind(q.op) >= 3u ? q.r1 : q.r2) == R || (ir_has_idx(q) && ir_idx_reg(q) == R))) return false;
+    }
+    return true;
+}
 __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint32_t n, uint32_t c_s, uint32_t c_e, uint32_t i, uint32_t lo, bool far, uint32_t saved, OBSFix& fx) {
     const IrOp jc = ops[i];
     const uint32_t ta = (uint32_t)jc.imm;
-    if ((jc.r1 != 4u && jc.r1 != 5u) || (jc.flags & 0x71u) || ta <= i + 1u || ta > c_e || ta >= n || ta - i > 24u) return false;
+    if (jc.r1 > 15u || (jc.r1 & 14u) == 10u || (jc.flags & 0x71u) || ta <= i + 1u || ta > c_e || ta >= n || ta - i > 24u) return false;
     // ---- the arms: X behind the jump, Y at its target ----
     uint32_t jx = ta;                                       // the jump that ends X, when there is a Y
     do jx--; while (jx > i && (ops[jx].op == IR_NOP || ops[jx].op == IR_FRAME_KILL) && !(ops[jx].flags & 1u));
@@ -179,7 +216,12 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
     uint8_t R = 0u; while (!((live >> R) & 1u)) R++;
     // (the value tested is also the one the arms change, when they read it: crc)
     uint32_t fi = n;
-    if (!obs_bit(ops, n, c_s, i, ((ux | uy) & live), far, fi)) return false;
+    const bool eq = (jc.r1 & 14u) == 4u;
+    if (!eq || !obs_bit(ops, n, c_s, i, ((ux | uy) & live), far, fi)) {
+        if (two || !(obs_setbit(X, kx) || obs_counts(ops, n, c_s, i, X, kx, R))) return false;
+        fi = obs_prev(ops, c_s, i, n, false);
+        if (fi == n || (ops[fi].flags & 0x30u) || !(o2_du(ops[fi]).def & O2_FLAGS) || (o2_du(ops[fi]).def & 0xFFFFu) || (o2_du(ops[fi]).prop & (O2P_BAIL | O2P_STOP | O2P_BRANCH | O2P_CALL | O2P_STACK))) return false;
+    }
     if (fi < lo) return false;
     if (two) {                                              // nobody else may come to Y
         for (uint32_t x = 0u; x < n; x++)
@@ -201,6 +243,18 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
         if (ok) T = q.r2;
     }
     for (int c = 0; c < 14; c++) if ((c < 9 || (saved & O2_G(cand[c]))) && !((lt | dx | dy | ux | uy | df.use | df.def | dp.use | dp.def) & O2_G(cand[c]))) { if (T == 0xFFu) T = cand[c]; else { T2 = cand[c]; break; } }
+    // none left: the one the test itself spoils (`mov c,a ; and m,a`, read by the jump alone), behind the test or with the test on c
+    if (T == 0xFFu && f.r1 < 16u && (df.def & O2_G(f.r1)) && !((lt | dx | dy | ux | uy) & O2_G(f.r1)) && p.op == IR_MOV_RR64 && p.r1 == f.r1) T = f.r1;
+    // or one the arm works in and is through with when it makes the result (`movsbq dil,rax ; or 1,eax ; movsbq al,rdi`: the last into rax)
+    for (uint32_t d = (T == 0xFFu && !two) ? dx & 0xFFFFu & ~(lt | O2_G(R) | O2_G(RBP) | O2_G(RSP)) : 0u; d != 0u; d &= d - 1u) {
+        const uint8_t c = (uint8_t)__builtin_ctz(d);
+        if ((df.use & O2_G(c)) && c != f.r1) continue;
+        uint32_t s = 0u;
+        while (s < kx && !(o2_du(X[s]).def & O2_G(R))) s++;
+        bool ok = s < kx && !(o2_du(X[s]).use & O2_G(R)) && !(o2_du(X[s]).def & O2_G(c));
+        for (uint32_t a = s + 1u; a < kx && ok; a++) if ((o2_du(X[a]).use | o2_du(X[a]).def) & O2_G(c)) ok = false;
+        if (ok) { T = c; break; }
+    }
     bool tight = false;                                     // T is a register of the test itself: only while the test stays in front
     if (T == 0xFFu && far)
         for (int c = 0; c < 9; c++) if (!((lt | dx | dy | ux | uy) & O2_G(cand[c]))) { T = cand[c]; tight = true; break; }
@@ -266,7 +320,7 @@ __device__ __noinline__ bool obs_match(const IrOp* ops, const uint32_t* L, uint3
 template <class SY>
 __device__ __noinline__ void obs_stage(SY& sy, IrOp* __restrict__ ops, uint32_t n, uint32_t* __restrict__ L, O2Pre* __restrict__ P, uint32_t c_s, uint32_t c_e, bool far, const IrFuncMeta* fm) {
     uint32_t my_any = 0u;
-    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_JCC && (ops[i].r1 == 4u || ops[i].r1 == 5u) && (uint32_t)ops[i].imm > i && (uint32_t)ops[i].imm - i <= 24u) my_any = 1u;
+    for (uint32_t i = c_s; i < c_e; i++) if (ops[i].op == IR_JCC && ops[i].r1 <= 15u && (uint32_t)ops[i].imm > i && (uint32_t)ops[i].imm - i <= 24u) my_any = 1u;
     if (!sy.any(my_any != 0u)) return;
     o2l_marks(sy, ops, n, c_s, c_e);
     if (!o2k_liveness(sy, ops, n, L, P, c_s, c_e)) return;
