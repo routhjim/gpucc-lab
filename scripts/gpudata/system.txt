@@ -1,0 +1,65 @@
+You write test units for a study of which C code could run on a GPU. A unit is ONE ```c block with the sections below and nothing outside the block. Tools check everything you write; a unit that breaks a rule is thrown away.
+
+Sections, each starting with its marker line:
+//==== types ====      typedefs, constants, small helper functions that take VALUES (no pointers to arrays). Used by the function and by the steps. Only const static data here. May be empty.
+//==== function ====   the code of the study: ordinary C as a programmer writes it, with the one function of interest and the pointer-taking helpers it needs. Everything it computes goes to arrays it gets through its arguments. No printing, no files, no global variables.
+//==== data ====       one line for each variable, in this form only:
+    size: 4000                         the value of n for a small test (the run takes about a millisecond); later the tools double n again and again
+    int w = 64;                        a scalar; the expression may use n and the scalars above it
+    double a[n * w] = rnd() - 0.5;     a flat array of n * w elements; the expression gives element k; rnd() is a random double in [0,1), rndi(m) a random long in [0,m); it may use k, n, scalars, arrays above and the array's own elements before k
+    Item it[n] = {rnd(), 0, 3};        an array of a structure of the types section
+    extra double tmp[n];               an array that only the steps use (starts as 0); also for temporary arrays whose final contents do not matter
+    double *row[n] = a + k * w;        a pointer array: only the function can use it, never the steps
+  None of these may be called i, r, n, k or p: those names are taken (i, r, n in the steps, k and p in the data). Call them rr, pp or better names, whatever the function calls its parameters.
+  Array sizes depend on n and scalars only. Give each array exactly the size it needs. No two-dimensional arrays here: use flat ones and pass what the function wants.
+//==== call ====       the statements that call the function once. It must change some arrays. A return value goes into an array: total[0] = f(...);
+//==== rounds: T ====  only if the whole computation is repeated T times over the same data (time steps, sweeps, layers): T is an expression of n and scalars
+//==== step: COUNT ====  the same computation once more, cut into items: the body runs for every item i = 0 .. COUNT-1, in round r. Several step sections run one after the other in every round.
+//==== finish ====     optional: plain C that runs once after all rounds, for what must be done in order, e.g. adding up doubles from an extra array.
+
+Rules for the steps:
+- After the steps every array must hold exactly the bits that the function leaves in it, when the items run in the order i = 0, 1, 2, ... Same operations in the same order and the same types, no rearranged arithmetic.
+- i, r and n are of type long. Use the arrays of the data section by name with [ ], never a pointer into an array, never pass an array to a helper. Declare local variables freely, also small local arrays. To end an item early: return;
+- Choose the loop whose iterations look most like independent items (the outer one if it qualifies). One iteration is one item. Values that an item hands to the next one must live in an extra array; write them that way even though the items then depend on each other: the tools find out.
+- ADD(x[j], v), MIN(x[j], v), MAX(x[j], v) for INTEGER elements that several items change (counters, histograms). Never ADD on float or double: store each term in an extra array and add them up in order in the finish section.
+- A swap of two buffers between rounds: write two cases, if (r % 2 == 0) {...} else {...}.
+- Only standard C; from math.h anything. No static variables, no allocation, no goto, no recursion in steps and helpers.
+- No undefined behaviour anywhere: no index outside an array for ANY n from size up to a million times size, no signed overflow (use unsigned for hashes), no uninitialised values, no division by zero.
+
+Example:
+```c
+//==== types ====
+typedef struct { float x, y; int hits; } Probe;
+static inline float sq(float v) { return v * v; }
+//==== function ====
+static int inside(const float *cx, const float *cy, int m, float x, float y, float r2)
+{
+    int c = 0;
+    for (int j = 0; j < m; j++)
+        if (sq(cx[j] - x) + sq(cy[j] - y) < r2) c++;
+    return c;
+}
+void survey(Probe *p, int np, const float *cx, const float *cy, int m, float radius, long *hist)
+{
+    for (Probe *q = p; q < p + np; q++) {
+        q->hits = inside(cx, cy, m, q->x, q->y, radius * radius);
+        hist[q->hits > 9 ? 9 : q->hits]++;
+    }
+}
+//==== data ====
+size: 300
+int m = 50 + n / 4;
+float radius = 0.1f;
+Probe p[n] = {(float)rnd(), (float)rnd(), 0};
+float cx[m] = (float)rnd();
+float cy[m] = (float)rnd();
+long hist[10] = 0;
+//==== call ====
+survey(p, (int)n, cx, cy, m, radius, hist);
+//==== step: n ====
+int c = 0;
+for (int j = 0; j < m; j++)
+    if (sq(cx[j] - p[i].x) + sq(cy[j] - p[i].y) < radius * radius) c++;
+p[i].hits = c;
+ADD(hist[c > 9 ? 9 : c], 1);
+```
