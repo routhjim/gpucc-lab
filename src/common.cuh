@@ -184,6 +184,7 @@ enum FeOff : uint16_t {
     FE_NO_TAIL_LOOP     = 1u << 8,   // a function that ends in a call of itself calls itself (also set by -fno-optimize-sibling-calls)
     FE_NO_WIDER_INLINE  = 1u << 7,   // the limits for inlining without their two exceptions: tables count as code, and recursive functions have the same limit as others
     FE_NO_RET_LAYOUT    = 1u << 9,   // `if (c) return x;` in a loop stays in the loop's code
+    FE_NO_ONCE_INLINE   = 1u << 10,  // a static function that is used once, in a call, has the same limits for inlining as others
     FE_NO_WIDE_INDEX    = 1u << 4,   // `int` arithmetic in a subscript wraps at 32 bits (also set by -fwrapv, -fno-strict-overflow)
 };
 struct TargetCfg {
@@ -390,6 +391,8 @@ inline __host__ __device__ uint32_t inl5_fn_budget(uint32_t cf, uint32_t toks) {
 // Self-inlining (docs/inlining.md): the callee tokens a recursive function of `toks` body tokens may absorb as copies
 // of itself. (k_generate's IR arena is sized for a growth factor of 7.)
 static constexpr uint32_t INL5_SELF1_TOKS = 256u;   // longest body of a function that calls itself from one place
+static constexpr uint32_t INL5_ONCE_TOKS  = 256u;   // longest body of a static function that one call in its file uses, and nothing else
+static constexpr uint32_t INL5_ONCE_ARRAY = 256u;   // ... unless it has an array of more elements: a caller that calls itself would need that stack every time
 static constexpr uint32_t INL5_SELF_DEPTH = 4u;     // most levels of copies
 inline __host__ __device__ uint32_t inl5_self_budget(uint32_t cf, uint32_t toks) {
     const uint32_t b = inl5_budget(cf), t = toks * 7u + INL5_REL_BASE;
@@ -418,6 +421,7 @@ static constexpr uint32_t UNR_MAX_TRIP = 8u;        // iterations
 static constexpr uint32_t UNR_VEC_TRIP = 16u;       // ... when the body has intrinsics on vectors (the rounds of a cipher)
 static constexpr uint32_t UNR_ARR_TOKS = 1280u;     // ... when the body subscripts a local array by the counter
 static constexpr uint32_t UNR_MAX_TOKS = 288u;      // body tokens times iterations, inner loops multiplied out
+static constexpr uint32_t JA_CALL2 = 1u << 24;     // d_job_alive: used in more than one place of its file, or not as a call
 // Why a called function is not an inlining candidate (GPUCC_INLINE_TRACE=1 prints these per function).
 enum InlFact : uint32_t {
     INLF_NOT_STATIC = 1u << 0,  // external linkage

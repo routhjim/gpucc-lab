@@ -3749,8 +3749,11 @@ struct FuncCompilerT {
                 // being inlined further up (mutual recursion) is called instead.
                 if (!do_inline && hs.is_inline_asm == 5) {
                     const bool always = ((uint64_t)hs.val >> 63) != 0ull;
-                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32) & 0x7FFFFFFFu;   // (tables are no code; need_ir above counts them)
+                    const uint32_t tab_n = (uint32_t)((uint64_t)hs.val >> 32) & 0x1FFFFFFFu;   // (tables are no code; need_ir above counts them)
                     callee_toks -= tab_n;
+                    // Its only call; and that call stands in code of which there is one copy.
+                    bool once = (((uint64_t)hs.val >> 62) & 1ull) != 0ull;
+                    for (uint32_t i = 0; once && i < inline_depth && i < INL5_MAX_DEPTH; i++) once = (((uint64_t)env->syms[inl_active[i]].val >> 62) & 1ull) != 0ull;
                     const uint32_t budget = inl5_cap;
                     const uint32_t lim = (callee_toks <= INL5_SMALL_TOKS) ? (budget + (budget >> 1)) : budget;
                     int rej = -1;
@@ -3769,9 +3772,9 @@ struct FuncCompilerT {
                         }
                     }
                     else if (inl5_toks + callee_toks > lim) rej = 4;
-                    else if (pgo_rule == 1u) rej = 7;
+                    else if (pgo_rule == 1u || (!once && (((uint64_t)hs.val >> 61) & 1ull) != 0ull)) rej = 7;
                     else if (tab_n && !inl5_in_loop()) rej = 7;            // every copy brings its own table: only where it pays
-                    else if (pgo_rule != 2u && !always && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
+                    else if (pgo_rule != 2u && !always && !once && callee_toks > ((hs.linkage == LINK_STATIC || inl5_cold_toks(env->compile_flags) < INL5_EXT_COLD_TOKS) ? inl5_cold_toks(env->compile_flags) : INL5_EXT_COLD_TOKS) && !inl5_in_loop()) rej = 7;
                     else if (inline_depth >= INL5_MAX_DEPTH) rej = 5;
                     else {
                         for (uint32_t i = 0; i < inline_depth && i < INL5_MAX_DEPTH; i++) {
