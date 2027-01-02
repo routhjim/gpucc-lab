@@ -201,7 +201,7 @@ struct X64Asm {
     __device__ __forceinline__ void asm_barrier() {}
     __device__ __forceinline__ void inline_asm(uint32_t, uint32_t) {}
     __device__ __forceinline__ void clabel(uint32_t, uint32_t, uint32_t = 0) {}
-    __device__ __forceinline__ void frame_kill(int32_t, uint8_t = 0) {}
+    __device__ __forceinline__ void frame_kill(int32_t, uint8_t = 0, uint32_t = 0u) {}
     __device__ __forceinline__ void frame_volatile(int32_t, uint32_t) {}
     __device__ __forceinline__ void ret(bool = false) { emit8(0xC3); }
     __device__ __forceinline__ void leave() { emit8(0xC9); }

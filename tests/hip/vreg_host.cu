@@ -104,9 +104,10 @@ struct Exec {
     void store(int k, uint64_t a, Val v, uint32_t w) { for (uint32_t i = 0; i < w; i++) s[k].mem[a + i] = {(uint8_t)(v.v >> (8 * i)), v.u}; }
     static std::pair<int32_t, int32_t>* find(std::vector<std::pair<int32_t, int32_t>>& o, uint64_t a) { const int64_t d = (int64_t)(a - BP); for (auto& x : o) if (d >= x.first && d < x.second) return &x; return nullptr; }
     void escape(uint64_t a) { if (!fr(a)) return; auto* o = find(objs, a); if (o && std::find(gone.begin(), gone.end(), *o) == gone.end()) gone.push_back(*o); }
-    void kill(int32_t imm) {        // the end of a scope
-        for (int32_t d = imm - 1; d >= -(int32_t)frame0; d--) s[0].mem.erase(BP + (int64_t)d);
-        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.first < imm; };      // (an object is over as a whole)
+    void kill(const IrOp& k) {        // the end of a scope
+        const int32_t imm = (int32_t)(int64_t)k.imm, lo = k.r1 == 3u && k.aux < frame0 ? -(int32_t)k.aux : -(int32_t)frame0;
+        for (int32_t d = imm - 1; d >= lo; d--) s[0].mem.erase(BP + (int64_t)d);
+        auto dead = [&](const std::pair<int32_t, int32_t>& o) { return o.first < imm && o.second > lo; };      // (an object is over as a whole)
         gone.erase(std::remove_if(gone.begin(), gone.end(), dead), gone.end());
         objs.erase(std::remove_if(objs.begin(), objs.end(), dead), objs.end());      // (another scope has other objects in these bytes)
     }
@@ -218,7 +219,7 @@ struct Exec {
             if (call) while (q < at[i + 1] && B[q].op != o.op) step(1, B[q++], 0u);
             step(0, o, mask);
             if (out) { oob++; return -1; }
-            if (o.op == IR_FRAME_KILL && o.r1 == 0u) kill((int32_t)(int64_t)o.imm);
+            if (o.op == IR_FRAME_KILL && VR_ENDS(o)) kill(o);
             if (call) {
                 step(1, B[q++], mask);
                 for (auto& g : gone) for (int32_t d = g.first; d < g.second; d++) {
@@ -239,7 +240,7 @@ struct Exec {
             if (o.op == IR_JMP || (o.op == IR_JCC && (rnd & 1u))) {
                 to = (uint32_t)o.imm;
                 const uint32_t lo = to > i ? i + 1u : to, hi = to > i ? to : i;      // leaving and entering scopes
-                if (kills) for (uint32_t x = lo; x < hi; x++) if (A[x].op == IR_FRAME_KILL && A[x].r1 == 0u) kill((int32_t)(int64_t)A[x].imm);
+                if (kills) for (uint32_t x = lo; x < hi; x++) if (A[x].op == IR_FRAME_KILL && VR_ENDS(A[x])) kill(A[x]);
             } else if (d.prop & O2P_STOP) return -1;
             i = to;
         }
