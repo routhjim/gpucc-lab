@@ -313,7 +313,7 @@ All on by default; `GPUCC_VREGS=<1 + bits>` switches one off: `0x40001` the freq
 Instructions, against the dev commit it was merged with: 174 programs -0.22% on average, same output; single runs, so the cycles of that run say nothing. SQLite -2.9% (counted exactly 5075 -> 4914 M, gcc 4039), SHA-256 -0.3%, zstd +0.6%, Lua +0.7%, **zlib +1.9%**.
 Compile time of sqlite3.c: +0 to 2%.
 
-**It also loses.** Pathfinder +9.2%, dijkstra +9.1%, McCat 17 +6.0%, bisort +4.4%, XSBench +3.4%, Fhourstones +3.0%. Steps are not the cause (same with them off); the rest was not looked into, except zlib: registers in `deflate_slow` are as good as before, but the order of the blocks
+**It also loses.** Pathfinder +9.2%, dijkstra +9.1%, McCat 17 +6.0%, bisort +4.4%, XSBench +3.4%, Fhourstones +3.0%. With all four switched off Pathfinder, bisort, `aha`, scimark2 and `recursive` are level; with steps, regions or addresses off one at a time they stay slower, so it is the frequencies (dijkstra, McCat 17 and Fhourstones not tried). Why was not looked into, except for zlib: registers in `deflate_slow` are as good as before, but the order of the blocks
 then puts a jump into its loop. That stage sorts edges in steps of a factor of 1.4, so a small change in front of a loop can tip whether its test goes to the bottom.
 
 Tried and left out: a callee-saved register priced by the most frequent place where the value lives (SQLite +0.6%, Lua +0.7%); always 8 or 4 rounds per loop; a bonus for a block that falls into the next one in the order of the blocks (level).
