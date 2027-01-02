@@ -87,7 +87,13 @@ static std::vector<std::string> isa_macros() {
     if (e && atoi(e) == 0) return {};
     std::vector<std::string> m = {"__SSE__", "__SSE2__", "__SSE_MATH__", "__SSE2_MATH__"};
     const uint32_t isa = gpucc_target_cfg_ref().isa;
-    if (isa & TGT_AVX2) m.insert(m.end(), {"__SSE3__", "__SSSE3__", "__SSE4_1__"});
+    if (isa & TGT_AVX2) m.insert(m.end(), {"__SSE3__", "__SSSE3__", "__SSE4_1__", "__SSE4_2__", "__CRC32__", "__F16C__"});
+    if (isa & TGT_POPCNT) m.push_back("__POPCNT__");
+    if (isa & TGT_LZCNT) m.push_back("__LZCNT__");
+    if (isa & TGT_BMI1) m.push_back("__BMI__");
+    if (isa & TGT_BMI2) m.push_back("__BMI2__");
+    const char* av = getenv("GPUCC_AVX_MACROS");      // 0: programs do not see __AVX__, __AVX2__ and __FMA__
+    if ((isa & TGT_AVX2) && !(av && atoi(av) == 0)) { m.insert(m.end(), {"__AVX__", "__AVX2__"}); if (isa & TGT_FMA) m.push_back("__FMA__"); }
     if (isa & TGT_AVX512) m.insert(m.end(), {"__AES__", "__PCLMUL__"});       // (the one target with both)
     return m;
 }
@@ -422,6 +428,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             continue;
         }
         if (a == "-mfma") { opt.target.fma = 1; opt.cpu_named = true; continue; }
+        if (a == "-mno-avx" || a == "-mno-avx2") { opt.target.avx2 = 0; opt.target.fma = 0; opt.target.avx512 = 0; continue; }
         if (a == "-mno-fma") { opt.target.fma = 0; continue; }
         if (a.rfind("-ffp-contract=", 0) == 0) { opt.fp_contract = a == "-ffp-contract=fast"; continue; }
         if (a == "-ffast-math") opt.fast_math = true;       // (and more below)
