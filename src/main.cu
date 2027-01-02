@@ -167,6 +167,7 @@ struct CliOpts {
     bool vector_scan = getenv("GPUCC_VECTOR_SCAN") && getenv("GPUCC_VECTOR_SCAN")[0] == '1';       // loops that end at an element run ahead in vectors (no gain in whole programs: off)
     bool vector_word = !(getenv("GPUCC_VECTOR_WORD") && getenv("GPUCC_VECTOR_WORD")[0] == '0');  // lanes of 16 bits where the values fit
     bool vector_outer = !(getenv("GPUCC_VECTOR_OUTER") && getenv("GPUCC_VECTOR_OUTER")[0] == '0');  // vectors over the loop around a sum
+    int  rangecut = getenv("GPUCC_RANGECUT") ? atoi(getenv("GPUCC_RANGECUT")) & 3 : 3;   // questions about a counter only where the answer changes (gpu_range_cut.hpp): 1 edges, 2 groups
     int  vector_order = getenv("GPUCC_VECTOR_ORDER") ? atoi(getenv("GPUCC_VECTOR_ORDER")) & 63 : 63;   // nests over flat matrices, rows, members (gpu_loop_order.hpp): one bit per form
     bool vector_down = !(getenv("GPUCC_VECTOR_DOWN") && getenv("GPUCC_VECTOR_DOWN")[0] == '0');     // loops that count down
     bool vector_counter = !(getenv("GPUCC_VECTOR_COUNTER") && getenv("GPUCC_VECTOR_COUNTER")[0] == '0');      // the loop counter as a value, a plain number as a condition
@@ -1369,6 +1370,7 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
             (!opt.target.avx2 || opt.target.vector_bits < 256 || !cf_vectorize(opt.compile_flags)))
             fprintf(stderr, "gpucc: vectorize: off for this compile: %s\n",
                     !cf_vectorize(opt.compile_flags) ? "-mno-sse / kernel mode" : "the target has no 256-bit AVX2 (fields avx2, vector_bits)");
+        gpu_frontend_set_rangecut(opt.opt_level0 ? 0 : opt.rangecut);
         gpu_frontend_set_vectorize((opt.vectorize && opt.target.avx2 && opt.target.vector_bits >= 256 && cf_vectorize(opt.compile_flags))
                                        ? (1 | (opt.vectorize_report ? 2 : 0) | (opt.vector_fp_reassoc ? 4 : 0) | (opt.vector_copy ? 8 : 0) |
                                           ((opt.vector_unroll == 1 || opt.vector_unroll == 2 || opt.vector_unroll == 4) ? opt.vector_unroll << 4 : 0) |
@@ -1765,7 +1767,7 @@ static const std::vector<const char*>& daemon_env_keys() {
             "GPUCC_TRACE", "GPUCC_NO_PCH", "GPUCC_MAX_PCHS", "GPUCC_NO_COMP_PCH",
             "GPUCC_KEEP_ASM", "GPUCC_NO_INPROC_ASM", "GPUCC_NO_TAIL_SCHED", "GPUCC_DISK_THREADS",
             "GPUCC_INLINE_SMALL", "GPUCC_INLINE_LOOPS", "GPUCC_FE_OFF", "GPUCC_VECTORIZE", "GPUCC_VECTOR_FP_REASSOC",
-            "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_ONECALL", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
+            "GPUCC_VECTOR_UNROLL", "GPUCC_VECTOR_COPY", "GPUCC_ONECALL", "GPUCC_RANGECUT", "GPUCC_PGO", "GPUCC_PGO_COLD_CONF",
         };
         size_t n = 0; const char* const* t = target_env_names(n);
         k.insert(k.end(), t, t + n);

@@ -772,28 +772,35 @@ __device__ inline void skip_gnu_attrs(
 }
 
 // Check if current token starts a type specifier / qualifier / storage class
-__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
-    uint8_t k = cur.kind();
+__device__ __forceinline__ bool type_start_word(uint8_t k) {
     switch (k) {
         case TK_VOID: case TK_BOOL: case TK_CHAR_KW: case TK_SHORT: case TK_INT_KW:
         case TK_LONG: case TK_FLOAT_KW: case TK_DOUBLE: case TK_SIGNED: case TK_UNSIGNED:
         case TK_STRUCT: case TK_UNION: case TK_ENUM: case TK_CONST: case TK_VOLATILE:
         case TK_RESTRICT: case TK_STATIC: case TK_EXTERN: case TK_TYPEDEF: case TK_AUTO:
-        case TK_REGISTER: case TK_INLINE: case TK_ATTRIBUTE: case TK_EXTENSION:
+        case TK_REGISTER: case TK_INLINE: case TK_ATTRIBUTE:
         case TK_TYPEOF: case TK_ALIGNAS: case TK_NORETURN: case TK_THREAD:
         case TK_BUILTIN_VA_LIST: case TK_INT128: case TK_FLOAT32: case TK_FLOAT64:
         case TK_FLOAT32X: case TK_FLOAT64X: case TK_FLOAT128: case TK_FLOAT16: case TK_COMPLEX:
             return true;
-        case TK_IDENT: {
-            uint64_t ih = cur.tok_val();
-            if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return true;
-            if (ltabs && ltabs->find(cur.ts->d_src, ih, cur.tok_str(), cur.tok_len()) >= 0) return true;
-            uint32_t td_tid = 0;
-            return typedef_lookup_scoped(cur, env, ih, cur.tok_str(), cur.tok_len(), td_tid);
-        }
-        default:
-            return false;
+        default: return false;
     }
+}
+__device__ __noinline__ bool type_start_name(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
+    uint64_t ih = cur.tok_val();
+    if (ih == decl_fnv1a_cstr("__seg_gs") || ih == decl_fnv1a_cstr("__seg_fs") || ih == decl_fnv1a_cstr("_Atomic")) return true;
+    if (ltabs && ltabs->find(cur.ts->d_src, ih, cur.tok_str(), cur.tok_len()) >= 0) return true;
+    uint32_t td_tid = 0;
+    return typedef_lookup_scoped(cur, env, ih, cur.tok_str(), cur.tok_len(), td_tid);
+}
+__device__ inline bool is_type_start(const TokCursor& cur, const TuEnv& env, const LocalTypedefTable* ltabs) {
+    const uint8_t k = cur.kind();
+    if (k == TK_IDENT) return type_start_name(cur, env, ltabs);
+    if (k != TK_EXTENSION) return type_start_word(k);
+    // `__extension__` stands in front of declarations and of expressions: what follows decides. `(__extension__ ({ ... }))` is no cast.
+    TokCursor c = cur;
+    while (c.kind() == TK_EXTENSION) c.pos++;
+    return c.kind() == TK_IDENT ? type_start_name(c, env, ltabs) : type_start_word(c.kind());
 }
 
 static __device__ __noinline__ int64_t eval_const_expr_lt(
@@ -1771,7 +1778,7 @@ struct ConstEval {
     }
 
     __device__ int64_t eval_primary() {
-        if (depth > 32) { last_ct = 0; return 0; }
+        if (depth > 32) { last_ct = 0; failed = true; return 0; }
         uint8_t k = cur.kind();
         if (k == TK_INT) {
             uint64_t uv = cur.tok_val();
@@ -4092,6 +4099,7 @@ static __device__ __noinline__ uint32_t parse_struct_or_union(TokCursor& cur, Tu
         }
     }
 
+    if (depth > 48) { tu_deep(env, DEEP_TYPE); cur.skip_balanced(TK_LBRACE, TK_RBRACE); return tid; }      // (each level is a recursion)
     cur.pos++; // consume '{'
 
     // Collect fields in per-worker VRAM scratchpad (zero 8KB stack array!)
@@ -4702,7 +4710,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
     const LocalTypedefTable* ltabs,
     uint16_t* io_flags, uint16_t* io_align, DeclAttrInfo* io_attr)
 {
-    if (depth > 24) return base_tid;
+    if (depth > 32) { tu_deep(env, DEEP_TYPE); return base_tid; }      // (an expression goes to 24, and types stand in it)
     uint16_t df = 0, da = 0;
     uint16_t& rf = io_flags ? *io_flags : df;
     uint16_t& ra = io_align ? *io_align : da;
@@ -4965,6 +4973,7 @@ static __device__ __noinline__ uint32_t parse_declarator(
             break;
         }
     }
+    if (nsuf == 12 && cur.pos < cur.end && (cur.kind() == TK_LBRACK || cur.kind() == TK_LPAREN)) tu_deep(env, DEEP_DIMS);
 
     // Apply suffixes RIGHT-TO-LEFT so `int a[4][8]` becomes array(4, array(8, int))!
     uint32_t wrapped = cur_tid;
@@ -6573,7 +6582,7 @@ static __device__ __noinline__ uint32_t emit_global_path(TokCursor& cur, TuEnv& 
 
 static __device__ __noinline__ void emit_global_init(TokCursor& cur, TuEnv& env, uint32_t data_off, uint32_t tid, int depth, uint8_t target_sec, const LocalTypedefTable* ltabs) {
     if (tid < env.max_types && ty_is_vec(env.types[tid]) && cur.kind() == TK_LBRACE) tid = tu_make_array(env, env.types[tid].base, env.types[tid].array_len, true);
-    if (depth > 16) return;
+    if (depth > 16) { tu_deep(env, DEEP_INIT); return; }
     ensure_type_complete(env, cur.ts, tid, cur.dscr, 0);
     // Strip C99 compound literal prefix `(raw_spinlock_t){...}` AND parenthesized `((kernel_cap_t){...})`!
     const TypeRec& t = env.types[tid];
