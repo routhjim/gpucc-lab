@@ -146,7 +146,9 @@ Cycles against `gcc -O3` (gcc 16.2, its default x86-64 target; gpucc's default i
 
 On a wider set of 174 programs (LLVM test-suite, Rodinia, PolyBench and others) the average went from **1.32** to **1.13** during 2027-01-01: 29 are faster, 21 level and 123 slower than with gcc.
 
-Two things to keep in mind. gcc's default does not use what Zen 4 adds to x86-64, gpucc's does: with `-march=znver4`, gcc itself took about 12% fewer cycles than `gcc -O3` over 23 programs, so the distance to a tuned gcc is larger ([docs/aocc.md](docs/aocc.md)). And the gap is the number of instructions, 1.25 times gcc's, not how fast they run.
+**Expect less on your own code.** On 60 programs that are kept away from everybody who works on the compiler, the release of 2027-01-01 takes **1.43** times the cycles of `gcc -O3`, and all 60 give the right output. That is the better guess for a program we have not seen; part of the 1.13 comes from having worked on those very programs.
+
+Two more things to keep in mind. gcc's default does not use what Zen 4 adds to x86-64, gpucc's does: with `-march=znver4`, gcc itself took about 12% fewer cycles than `gcc -O3` over 23 programs, so the distance to a tuned gcc is larger ([docs/aocc.md](docs/aocc.md)). And the gap is the number of instructions, 1.25 times gcc's, not how fast they run.
 
  What is missing is listed in [docs/gaps.md](docs/gaps.md) and [docs/hunt.md](docs/hunt.md); the history is in [docs/progress-amd.md](docs/progress-amd.md).
 
