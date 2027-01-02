@@ -1073,8 +1073,8 @@ private:
     // reads every element before any pass stores it, `a[i] = ..; s = a[i - 1]` finds it stored already. So where the two ranges overlap it is enough that the
     // first one starts at the higher address (or at the same one). Returns 1: refs[r] has to start at or above refs[d], 2: at or below, 0: no such order.
     int order_need(size_t d, size_t r) const {
-        const Ref *x = &refs[d], *y = &refs[r];
-        if (!opt.near || x->col || y->col || x->two || y->two || ksize(x->sym.k) != ksize(y->sym.k)) return 0;
+        const Ref *x = &refs[d], *y = &refs[r];      // (not with many elements: IRSmk, 27 of them, had 10% more instructions)
+        if (!opt.near || refs.size() > 16 || x->col || y->col || x->two || y->two || ksize(x->sym.k) != ksize(y->sym.k)) return 0;
         struct Ev { uint32_t at; bool st; };
         auto events = [&](size_t n, std::vector<Ev>& v) {
             bool st = false, ld = false;
