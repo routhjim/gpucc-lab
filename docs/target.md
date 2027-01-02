@@ -78,7 +78,7 @@ To add a field: one line in `GPUCC_TARGET_FIELDS` (name, generic value, znver4 v
 | `jtab_min_cases`, `jtab_density`, `jtab_max_entries` | 5, 4, 1024 | same | switch lowering (both sites): when a jump table is used |
 | `cmov_max_ops` | 4 | 4 | optimizer: 0 switches if-conversion off, 1 allows one-op arms, 2 to 4 also the combiner's longer arms and `&&` chains ([combiner.md](combiner.md)) |
 | `inline_max_toks`, `inline_cold_toks`, `inline_budget`, `inline_growth` | 96, 96, 4096, 4 | same | inliner ([inlining.md](inlining.md)) |
-| `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks`, `hot_loop_align`, `loop_align_min_trip`, `branch_bias_keep` | 384, 8192, 64, 1024, 24, 16, 4, 95 | same | `-fprofile-use` ([profile.md](profile.md)) |
+| `inline_hot_max_toks`, `inline_hot_budget`, `inline_short_call`, `inline_heavy_call`, `inline_cold_max_toks`, `hot_loop_align`, `loop_align_min_trip`, `branch_bias_keep` | 384, 8192, 64, 0, 0, 16, 4, 95 | same | `-fprofile-use` ([profile.md](profile.md)) |
 
 Every other field (register counts, cache sizes, widths, latencies, window sizes, `adx`, `avx512`,
 `sha`, `vaes`, `gfni`, `mul_to_shift_add`, `prefetch_dist`, `fuse_cmp_jcc`, ...) is described and
