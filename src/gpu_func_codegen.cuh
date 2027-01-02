@@ -22,6 +22,7 @@ static constexpr uint32_t FC_MAX_SWITCHES = 32;
 static constexpr uint32_t FC_MAX_LOOPS    = 64;
 static constexpr uint32_t FC_MAX_LABELS   = 512;
 static constexpr uint32_t FC_MAX_GOTOS    = 1024;
+static constexpr uint32_t FC_MAX_CGTAB    = 512;    // entries of a table that `goto *tab[i]` reads
 static constexpr uint32_t FC_MAX_ALABELS  = 384;    // labels of one function whose address is taken (&&label)
 static constexpr uint32_t FC_MAX_RETS     = 512;
 
@@ -171,6 +172,7 @@ struct FuncScratch {
     uint32_t          if_end_jmps[512];
     ConstMemoEntry    const_memo[256];
     FnALabel          alabels[FC_MAX_ALABELS];
+    uint16_t          cg_map[FC_MAX_CGTAB];   // the table of `goto *tab[i]`: for every i the label's number (see cg_table)
     struct LocalLabel { uint64_t hash; uint32_t len, id, owner, depth; } llab[32];   // `__label__ x;`: x in this block is a label of its own
     uint32_t          num_llab; bool llab_addr;
     char              asm_tpl[FC_ASM_TPL_CAP];    // one inline-asm template, decoded
@@ -364,6 +366,8 @@ struct FuncCompilerT {
     uint32_t     num_gotos;
     uint32_t     num_alabels;      // computed goto: see scan_addr_labels / gen_computed_goto
     uint32_t     cg_entries;       // table entries emitted so far for `goto *` statements
+    uint64_t     cgt_h; uint32_t cgt_l, cgt_n, cgt_tok;     // the table in sc->cg_map: its name, entries (0: no such table), token of its declaration
+    uint32_t     cg_shared_tab, cgt_shared_tok, cgt_shared_nm, cgt_shared_n;   // like cg_shared_head, for jumps with the index of that table in RAX
     uint32_t     cg_shared_head;   // newest `goto *` that jumps to the function's one shared dispatcher (they are
                                    // chained through their target fields until it exists), UINT32_MAX: none
     uint32_t     fn_tok_start, fn_tok_end;   // tokens of the whole function body (also in a part compiled on its own)
@@ -4693,6 +4697,7 @@ struct FuncCompilerT {
     // Evaluate lvalue address into RAX (does NOT dereference final object!)
     __device__ __noinline__ ExprVal gen_addr(int depth) {
         if (depth > 128) { table_full(); return {TID_I32, true, 0, 0}; }
+        while (cur.kind() == TK_EXTENSION) cur.pos++;      // (says nothing about the object)
         uint8_t k = cur.kind();
         if (k == TK_STAR) {
             cur.pos++;
@@ -10035,6 +10040,7 @@ struct FuncCompilerT {
     __device__ __noinline__ void scan_addr_labels(uint32_t s, uint32_t e) {
         sc->num_llab = 0u; sc->llab_addr = false;
         num_alabels = 0; cg_entries = 0; cg_shared_head = UINT32_MAX;
+        cgt_h = 0ull; cgt_l = cgt_n = cgt_tok = 0u; cg_shared_tab = UINT32_MAX; cgt_shared_tok = 0u;
         sc->dscr.fn_alabels = sc->alabels; sc->dscr.fn_num_alabels = 0;
         // Names that stand in front of a `:` anywhere in the body, as a 256-bit filter, built when the
         // first `) && name` is met: almost every such name is a variable, and looking for its `name:`
@@ -10107,8 +10113,101 @@ struct FuncCompilerT {
         a.ud2();
     }
 
+    // `goto *tab[i];` where tab is an array of this function that is nothing but `{ &&a, &&b, [7] = &&c, [8 ... 15] = &&d }` and is
+    // named nowhere else than in such jumps: nothing can change it, and its contents are known here. The dispatch then goes by i itself,
+    // with the jump table in the order of tab. That saves the load of the label's number, and the check of it (an i outside of tab is
+    // undefined). Interpreters are written like this (Lua, CPython, QuickJS, Ruby).
+    // tok: the name. Leaves the table in sc->cg_map and returns its number of entries, 0: another kind of table.
+    __device__ __noinline__ uint32_t cg_table(uint32_t tok) {
+        const uint64_t h = __ldg(cur.vals + tok); const uint32_t l = __ldg(cur.lens + tok);
+        if (cgt_l == l && cgt_h == h) return cgt_n;
+        cgt_h = h; cgt_l = l; cgt_n = 0u; cgt_tok = 0u;
+        const uint32_t* dm = cur.ts->d_match;
+        if (!dm || cur.ts != fn_ts || tok < fn_tok_start || tok >= fn_tok_end || !cf_hosted_opt(env->compile_flags) || (env->tgt.fe_off & FE_NO_LABEL_TABLE)) return 0u;
+        uint32_t decl = 0u;
+        for (uint32_t p = fn_tok_start + 1u; p < fn_tok_end; p++) {
+            if (__ldg(cur.kinds + p) != TK_IDENT || __ldg(cur.vals + p) != h || __ldg(cur.lens + p) != l) continue;
+            const uint32_t m = __ldg(cur.kinds + p + 1u) == TK_LBRACK ? __ldg(dm + p + 1u) : UINT32_MAX;
+            if (m >= fn_tok_end) return 0u;
+            uint32_t q = p - 1u, e = m + 1u;
+            while (q > fn_tok_start && __ldg(cur.kinds + q) == TK_LPAREN && __ldg(cur.kinds + e) == TK_RPAREN) { q--; e++; }
+            if (__ldg(cur.kinds + q) == TK_STAR && __ldg(cur.kinds + q - 1u) == TK_GOTO && __ldg(cur.kinds + e) == TK_SEMI) continue;
+            if (decl || __ldg(cur.kinds + m + 1u) != TK_ASSIGN || __ldg(cur.kinds + m + 2u) != TK_LBRACE) return 0u;
+            decl = m + 2u;
+        }
+        if (!decl) return 0u;
+        const uint32_t end = __ldg(dm + decl);
+        if (end >= fn_tok_end) return 0u;
+        for (uint32_t i = 0; i < FC_MAX_CGTAB; i++) sc->cg_map[i] = 0u;
+        const uint32_t keep = cur.pos, keep_end = cur.end;
+        uint32_t n = 0u; int64_t at = 0; bool ok = true;
+        cur.pos = decl + 1u;
+        while (ok && cur.pos < end) {
+            int64_t last = at;
+            if (cur.kind() == TK_LBRACK) {
+                const uint32_t close = __ldg(dm + cur.pos);
+                LocalTypedefTable lt = get_ltabs();
+                cur.pos++;
+                at = last = eval_const_expr_lt(cur, *env, &lt, 0);
+                if (cur.kind() == TK_ELLIPSIS) { cur.pos++; last = eval_const_expr_lt(cur, *env, &lt, 0); }
+                if (cur.pos != close || __ldg(cur.kinds + close + 1u) != TK_ASSIGN) { ok = false; break; }
+                cur.pos = close + 2u;
+            }
+            if (cur.kind() != TK_LAND || cur.kind(1) != TK_IDENT || at < 0 || last < at || last >= (int64_t)FC_MAX_CGTAB) { ok = false; break; }
+            const uint64_t lh = __ldg(cur.vals + cur.pos + 1u); const uint32_t ll = __ldg(cur.lens + cur.pos + 1u);
+            uint32_t k = 0u;
+            if (at > 0 && sc->cg_map[at - 1]) { const uint32_t g = sc->cg_map[at - 1]; if (g < num_alabels && sc->alabels[g].hash == lh && sc->alabels[g].len == ll) k = g; }   // (mostly the next one)
+            while (k < num_alabels && !(sc->alabels[k].hash == lh && sc->alabels[k].len == ll)) k++;
+            if (k >= num_alabels) { ok = false; break; }
+            for (; at <= last; at++) sc->cg_map[at] = (uint16_t)(k + 1u);
+            if ((uint32_t)at > n) n = (uint32_t)at;
+            cur.pos += 2u;
+            if (cur.pos < end && !cur.match(TK_COMMA)) ok = false;
+        }
+        cur.pos = keep; cur.end = keep_end;
+        cgt_tok = decl; cgt_n = ok ? n : 0u;
+        return cgt_n;
+    }
+    // The dispatch by the index of the table in sc->cg_map, in RAX
+    __device__ __noinline__ void emit_table_dispatch() {
+        const uint32_t n = cgt_n;
+        if (sc->llab_addr || num_gotos + n > FC_MAX_GOTOS) { tu_diag(*env, TUD_COMPUTED_GOTO); return; }
+        cg_entries += n + 3u;
+        a.jtab(RAX, RCX);
+        const uint32_t trap = a.pos + n + 1u;          // behind the entries and the closing jump
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t e = a.jtab_ent(i), k = sc->cg_map[i];
+            if (k) sc->gotos[num_gotos++] = {sc->alabels[k - 1u].hash, sc->alabels[k - 1u].off, sc->alabels[k - 1u].len, e, cur_inline_id};
+            else a.patch_branch(e, trap);
+        }
+        a.patch_branch(a.jmp_rel32(), trap);
+        a.ud2();
+    }
+
     // `goto *expr;` with the cursor behind the `*`.
     __device__ __noinline__ void gen_computed_goto(int depth) {
+#ifdef GPUCC_ARCH_D_ONLY
+        uint32_t nm = cur.pos;
+        while (nm + 1u < cur.end && __ldg(cur.kinds + nm) == TK_LPAREN) nm++;
+        if (nm + 1u < cur.end && __ldg(cur.kinds + nm) == TK_IDENT && __ldg(cur.kinds + nm + 1u) == TK_LBRACK && cf_jump_tables(env->compile_flags) &&
+            find_local(__ldg(cur.vals + nm), nullptr, __ldg(cur.lens + nm)) >= 0 && cg_table(nm) != 0u && !sc->llab_addr) {
+            const uint32_t m = __ldg(cur.ts->d_match + nm + 1u);
+            const bool own = num_gotos + 2u * (cgt_n + num_alabels) + 32u <= FC_MAX_GOTOS && cg_entries + cgt_n + 6u <= fn_tok_end - fn_tok_start + 64u;
+            if (own || (!par_in_chunk && (cg_shared_tab == UINT32_MAX ? num_gotos + cgt_n + 2u * num_alabels + 32u <= FC_MAX_GOTOS : cgt_shared_tok == cgt_tok))) {
+                cur.pos = nm + 2u;
+                const ExprVal iv = gen_subscript(depth + 1);
+                emit_cast(iv.type_id, TID_I64);
+                cur.pos = m + 1u;
+                while (cur.kind() == TK_RPAREN) cur.pos++;
+                a.frame_kill(0, 1);
+                if (own) { emit_table_dispatch(); return; }
+                const uint32_t j = a.jmp_rel32();
+                a.patch_branch(j, cg_shared_tab);
+                cg_shared_tab = j; cgt_shared_tok = cgt_tok; cgt_shared_nm = nm; cgt_shared_n = cgt_n;
+                return;
+            }
+        }
+#endif
         gen_expr(depth + 1);
         // Any address-taken label may be the target, also one behind us whose block has ended: the frame
         // markers (see label_back_unsafe) are off for this function.
@@ -10118,7 +10217,7 @@ struct FuncCompilerT {
         // A table at the jump itself (one indirect branch per `goto *`, as interpreters want) while the
         // function's goto list and IR budget have room; after that the jumps share one dispatcher at the
         // end of the function. A part compiled on its own (par_in_chunk) cannot reach that one.
-        const bool room = num_gotos + 2u * n + 16u <= FC_MAX_GOTOS && cg_entries + n + 6u <= body + 64u;
+        const bool room = num_gotos + 2u * (n + (cg_shared_tab != UINT32_MAX ? cgt_shared_n : 0u)) + 16u <= FC_MAX_GOTOS && cg_entries + n + 6u <= body + 64u;
 #ifdef GPUCC_ARCH_D_ONLY
         if (par_in_chunk && !room) { par_chunk_abort = true; return; }
 #endif
@@ -10352,7 +10451,7 @@ struct FuncCompilerT {
             int32_t  addr_slot;
             int32_t  val_slot;
             uint32_t lbl_off, lbl_len;
-            uint8_t  kind;          // 0=reg, 1=mem_reg, 2=mem_sym, 3=imm_const, 4=imm_sym, 5=cc_flag, 6=goto_lbl
+            uint8_t  kind;          // 0=reg, 1=mem_reg, 2=mem_sym, 3=imm_const, 4=imm_sym, 5=cc_flag, 6=goto_lbl, 8=XMM register
             uint8_t  reg;           // 0..15
             uint8_t  size_bytes;    // 1,2,4,8
             uint8_t  is_output;
@@ -10363,6 +10462,7 @@ struct FuncCompilerT {
             uint8_t  allow_reg;
             uint8_t  allow_mem;
             uint8_t  allow_imm;
+            uint8_t  want_xmm;      // 'x', 'v', 'Y': an XMM register (a float or a double in it)
             uint8_t  want_qreg;     // 'q'/'Q' -> prefer RAX/RCX/RDX/RBX
             uint8_t  is_reg_var;    // global register var (`current_stack_pointer` -> %rsp directly!)
             int8_t   fixed_reg;     // -1 if none, else 0..15
@@ -10373,7 +10473,7 @@ struct FuncCompilerT {
         AsmOp ops[MAX_ASM_OPS];
         int n_ops = 0;
         int n_outputs = 0;
-        uint32_t clobber_mask = 0;
+        uint32_t clobber_mask = 0, used_x = 0;      // used_x: XMM registers clobbered or given out
 
         auto parse_cc_str = [](const char* s, uint32_t l) -> uint8_t {
             if (dev_streq_cstr(s, l, "e") || dev_streq_cstr(s, l, "z")) return CC_E;
@@ -10449,7 +10549,11 @@ struct FuncCompilerT {
                     else if (ch == 'i' || ch == 'n' || ch == 'N' || ch == 'I' || ch == 'J' ||
                              ch == 'K' || ch == 'L' || ch == 'M' || ch == 'e' || ch == 'Z' || ch == 's') {
                         op.allow_imm = 1;
-                    } else if (ch >= '0' && ch <= '9') {
+                    }
+                    else if (ch == 'x' || ch == 'v') { op.want_xmm = 1; }
+                    else if (ch == 'Y') { op.want_xmm = 1; if (ci < clen && cstr[ci] >= 'a' && cstr[ci] <= 'z') ci++; }
+                    else if (ch == 't' || ch == 'u' || ch == 'f') { tu_diag(*env, TUD_LONG_DOUBLE); }
+                    else if (ch >= '0' && ch <= '9') {
                         int tidx = ch - '0';
                         while (ci < clen && cstr[ci] >= '0' && cstr[ci] <= '9') tidx = tidx * 10 + (cstr[ci++] - '0');
                         if (tidx < n_outputs) op.tied_to = (int8_t)tidx;
@@ -10506,6 +10610,7 @@ struct FuncCompilerT {
                         else if (dev_streq_cstr(r, rl, "r13") || dev_streq_cstr(r, rl, "r13d")) clobber_mask |= (1u << R13);
                         else if (dev_streq_cstr(r, rl, "r14") || dev_streq_cstr(r, rl, "r14d")) clobber_mask |= (1u << R14);
                         else if (dev_streq_cstr(r, rl, "r15") || dev_streq_cstr(r, rl, "r15d")) clobber_mask |= (1u << R15);
+                        else if (rl >= 4u && rl <= 5u && r[0] == 'x' && r[1] == 'm' && r[2] == 'm') used_x |= 1u << ((rl == 5u ? (uint32_t)(r[3] - '0') * 10u + (uint32_t)(r[4] - '0') : (uint32_t)(r[3] - '0')) & 31u);
                         if (!cur.match(TK_COMMA)) break;
                     }
                     if (cur.match(TK_COLON)) {
@@ -10607,6 +10712,12 @@ struct FuncCompilerT {
                     }
                 }
             }
+            if (op.want_xmm && !op.allow_reg) {
+                uint32_t x = 0u;
+                while (x < 15u && (used_x >> x & 1u)) x++;
+                op.kind = 8; op.reg = (uint8_t)x; used_x |= 1u << x;
+                continue;
+            }
             if (op.allow_mem && !op.allow_reg) {
                 uint32_t gsid = 0; int64_t gadd = 0;
                 if (try_extract_global_sym_expr(op.expr_s, op.expr_e, true, gsid, gadd) &&
@@ -10651,6 +10762,8 @@ struct FuncCompilerT {
             }
         }
 
+        // (a float or a double is computed in XMM0, everything else in RAX)
+        auto fp_opd = [&](uint32_t tid) { return ty_is_float(env->types[tid]); };
         // 4. Evaluate all C operand expressions into dedicated stack temp slots (ZERO reg collisions!)
         for (int i = 0; i < n_ops; i++) {
             AsmOp& op = ops[i];
@@ -10675,33 +10788,38 @@ struct FuncCompilerT {
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
                     if (op.kind == 0 && ty_is_i128(env->types[lv.type_id])) tu_diag(*env, TUD_INT128);   // (a register pair)
                     if (op.kind == 0 && env->types[lv.type_id].kind == TY_F80) tu_diag(*env, TUD_LONG_DOUBLE);   // (an x87 register)
+                    if (op.kind == 8 && (sz > 8u || ty_is_agg(env->types[lv.type_id]) || ty_is_vec(env->types[lv.type_id]))) mm_refuse();
                     op.addr_slot = alloc_stack(8, 8);
                     a.mov_mr64(RBP, op.addr_slot, RAX);
                     op.val_slot = alloc_stack(8, 8);
                     if (op.kind == 1) {
                         // mem_reg: val_slot holds the lvalue ADDRESS to load into (%reg)!
                         a.mov_mr64(RBP, op.val_slot, RAX);
-                    } else if (op.is_rw && op.kind == 0) {
+                    } else if (op.is_rw && (op.kind == 0 || op.kind == 8)) {
                         // "+r": load current value into val_slot!
                         emit_load(lv.type_id, RAX, 0, lv.addr_space);
+                        if (fp_opd(lv.type_id)) emit_store(lv.type_id, RBP, op.val_slot); else
                         a.mov_mr64(RBP, op.val_slot, RAX);
                     }
                 }
             } else {
-                if (op.kind == 0) {
+                if (op.kind == 0 || op.kind == 8) {
                     ExprVal iv = gen_assign(depth + 1);
                     uint32_t dt = ty_decay(*env, iv.type_id);
                     op.expr_tid = dt;
                     if (ty_is_i128(env->types[dt])) tu_diag(*env, TUD_INT128);
                     if (env->types[dt].kind == TY_F80) tu_diag(*env, TUD_LONG_DOUBLE);
                     uint32_t sz = env->types[dt].size;
+                    if (op.kind == 8 && (sz > 8u || ty_is_agg(env->types[dt]) || ty_is_vec(env->types[dt]))) mm_refuse();
                     op.size_bytes = (sz == 1 || sz == 2 || sz == 4 || sz == 8) ? (uint8_t)sz : 8;
                     if (op.tied_to >= 0) {
                         // Tied input overwrites output's input val_slot!
+                        if (fp_opd(dt)) emit_store(dt, RBP, ops[op.tied_to].val_slot); else
                         a.mov_mr64(RBP, ops[op.tied_to].val_slot, RAX);
                         op.val_slot = ops[op.tied_to].val_slot;
                     } else {
                         op.val_slot = alloc_stack(8, 8);
+                        if (fp_opd(dt)) emit_store(dt, RBP, op.val_slot); else
                         a.mov_mr64(RBP, op.val_slot, RAX);
                     }
                 } else if (op.kind == 1) {
@@ -10744,6 +10862,8 @@ struct FuncCompilerT {
                 if (!op.is_output || op.is_rw) {
                     a.mov_rm64(op.reg, RBP, op.val_slot);
                 }
+            } else if (op.kind == 8) {
+                if (!op.is_output || op.is_rw) a.movsd_xm(op.reg, RBP, op.val_slot);
             } else if (op.kind == 1) {
                 a.mov_rm64(op.reg, RBP, op.val_slot);
             }
@@ -10821,7 +10941,7 @@ struct FuncCompilerT {
             char mod = 0;
             if (nc == 'b' || nc == 'h' || nc == 'w' || nc == 'k' || nc == 'q' ||
                 nc == 'c' || nc == 'n' || nc == 'P' || nc == 'a' || nc == 'l' ||
-                nc == 'z' || nc == 'V' || nc == 'p') {
+                nc == 'z' || nc == 'V' || nc == 'p' || nc == 'x') {
                 mod = nc; ti++;
             }
             int op_idx = -1;
@@ -10863,6 +10983,8 @@ struct FuncCompilerT {
                 if (lbl_id > 0) { put_cstr("_i"); put_i64((int64_t)lbl_id); }
                 putc_i('_');
                 puts_i(cur.src + op.lbl_off, op.lbl_len);
+            } else if (op.kind == 8) {
+                put_cstr("%xmm"); put_i64((int64_t)op.reg);
             } else if (op.kind == 0) {
                 put_reg(op.reg, (mod == 'V') ? 'q' : mod, op.size_bytes, mod == 'V');
             } else if (op.kind == 1) {
@@ -11220,6 +11342,7 @@ struct FuncCompilerT {
             if (op.is_output && op.kind == 0 && !op.is_reg_var) {
                 a.mov_mr64(RBP, op.val_slot, op.reg);
             }
+            if (op.is_output && op.kind == 8) a.movsd_mx(RBP, op.val_slot, op.reg);
         }
 
         // 10. Restore callee-saved registers!
@@ -11233,7 +11356,8 @@ struct FuncCompilerT {
         for (int i = 0; i < n_ops; i++) {
             const AsmOp& op = ops[i];
             if (op.is_reg_var) continue;
-            if (op.is_output && (op.kind == 0 || op.kind == 5) && op.addr_slot != 0) {
+            if (op.is_output && (op.kind == 0 || op.kind == 5 || op.kind == 8) && op.addr_slot != 0) {
+                if (fp_opd(op.expr_tid)) emit_load(op.expr_tid, RBP, op.val_slot); else
                 a.mov_rm64(RAX, RBP, op.val_slot);
                 a.mov_rm64(RCX, RBP, op.addr_slot);
                 emit_store(op.expr_tid, RCX, 0, op.addr_space);
@@ -12841,6 +12965,18 @@ struct FuncCompilerT {
         }
 #endif
 
+#ifdef GPUCC_ARCH_D_ONLY
+        if (cg_shared_tab != UINT32_MAX) {
+            const uint32_t skip = a.jmp_rel32();
+            for (uint32_t j = cg_shared_tab; j != UINT32_MAX && j < a.cap; ) {
+                const uint32_t prev = (uint32_t)a.ops[j].imm;
+                a.patch_branch(j, a.pos);
+                j = prev;
+            }
+            if (cg_table(cgt_shared_nm) == 0u || cgt_tok != cgt_shared_tok) tu_diag(*env, TUD_COMPUTED_GOTO); else emit_table_dispatch();
+            a.patch_branch(skip, a.pos);
+        }
+#endif
         // Patch all goto statements to their target labels (scoped by inline_id so multiple inlined helpers don't collide!)
         for (uint32_t g = 0; g < num_gotos; g++) {
             const GotoPatch& gp = sc->gotos[g];

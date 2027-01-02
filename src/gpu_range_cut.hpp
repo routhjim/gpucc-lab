@@ -36,14 +36,17 @@ typedef std::string_view sv;
 struct Options {
     uint32_t max_toks = 1000;     // largest loop that is copied
     uint32_t max_fn = 5000;       // largest function looked at: in an interpreter's main loop the new names cost more in registers than a question does (Lua +0.4% instructions)
-    bool edges = true, groups = true;
+    bool edges = true, groups = true, still = true;
+    bool sums = true;           // places in new memory that a loop adds to (behind the cuts)
+    int round = 0;
+    const std::map<std::string, int>* only = nullptr;          // look at these functions alone: 2 everything, 1 sums
 };
 
 enum NK : uint8_t { N_ID, N_NUM, N_STR, N_CALL, N_INDEX, N_MEMBER, N_DEREF, N_ADDR, N_UN, N_BIN, N_LOGIC, N_COND, N_ASSIGN, N_INC, N_COMMA, N_CAST, N_SIZE };
 struct Node { NK k; uint32_t b, e, op; int sym; std::vector<int> ch; Kind ck; };     // tokens [b, e), parentheses included; op: the operator; ck: the type of a cast
 enum SK : uint8_t { S_BLOCK, S_EXPR, S_DECL, S_IF, S_FOR, S_WHILE, S_DO, S_SWITCH, S_CASE, S_LABEL, S_RETURN, S_BREAK, S_CONTINUE, S_GOTO, S_EMPTY, S_ODD };
 struct Stmt { SK k = S_EMPTY; uint32_t b = 0, e = 0; std::vector<Stmt> sub; int x = -1, step = -1, init = -1; std::vector<std::pair<int, int>> dec; bool stat = false; };
-struct Var { sv name; Kind k; bool bad, param; uint32_t at; };     // bad: not a plain automatic integer
+struct Var { sv name; Kind k; bool bad, param; uint32_t at; Kind to = K_NONE; bool array = false; };     // bad: not a plain automatic integer; to: an automatic pointer to this kind, or an array of it
 
 struct Form { std::map<int, long> c; long k = 0; bool big = false; };      // sum of c[s] * s + k
 struct Val { bool ok = false; Form f; Kind k = K_NONE; int need = 0; std::vector<Form> ob; };      // need: f is the value only if f >= the type's minimum (1), <= its maximum (2); ob: forms that must be >= 0
@@ -61,6 +64,7 @@ public:
         match(); file_scope();
         T.resize(n);
         if (cuts.empty()) return 0;
+        if (nstill) std::stable_sort(cuts.begin(), cuts.end(), [](const Piece& a, const Piece& b) { return a.b < b.b; });
         out.clear(); size_t at = 0;
         for (auto& c : cuts) { out.append(s.substr(at, c.b - at)); out += c.text; at = c.e; }
         out.append(s.substr(at));
@@ -72,7 +76,13 @@ private:
     struct Piece { size_t b, e; std::string text; };
     struct FnInfo { uint32_t size; bool calls, loop; };
     sv s; Options opt; uint32_t n = 0; std::vector<std::string>* report = nullptr;
-    std::vector<uint32_t> mt; std::vector<Piece> cuts; int serial = 0;
+    std::vector<uint32_t> mt; std::vector<Piece> cuts; int serial = 0, nstill = 0;
+public:
+    int stills() const { return nstill; }
+    std::map<std::string, int> left_;          // functions for the run after this one (see Options::only)
+
+private:
+
     std::unordered_map<sv, Kind> tds; std::unordered_set<sv> enums; std::unordered_map<sv, FnInfo> fns;
     // ---- one function ----
     std::string fn; std::vector<Node> N; std::vector<Var> V; std::vector<std::unordered_map<sv, int>> sc; std::set<int> taken;
@@ -110,9 +120,9 @@ private:
     int local(sv x) const { for (size_t k = sc.size(); k-- > 0;) { auto f = sc[k].find(x); if (f != sc[k].end()) return f->second; } return -1; }
     bool type_at(uint32_t i) const { if (T[i].kind != T_ID) return false; const sv x = tx(i); return type_word(x) || (tds.count(x) && local(x) < 0); }
 
-    struct Specs { Kind k = K_NONE; bool td = false, stat = false, odd = false, any = false; };
+    struct Specs { Kind k = K_NONE, e = K_NONE; bool td = false, stat = false, odd = false, any = false; };
     Specs specs(uint32_t& i) const {
-        Specs r; int u = 0, g = 0, l = 0, sh = 0, ch = 0, in_ = 0, other = 0; Kind tk = K_NONE; bool named = false;
+        Specs r; int u = 0, g = 0, l = 0, sh = 0, ch = 0, in_ = 0, other = 0, fl = 0, n0 = 0; Kind tk = K_NONE; bool named = false;
         for (; i < n && T[i].kind == T_ID; i++) {
             const sv x = tx(i);
             if (x == "typedef") r.td = true;
@@ -124,8 +134,9 @@ private:
             else if (x == "struct" || x == "union" || x == "enum") { other = 1; named = true; while (is(i + 1, "__attribute__")) i = close(i + 2); if (T[i + 1].kind == T_ID) i++; if (punct(i + 1, '{')) i = close(i + 1); }
             else if (x == "unsigned") u = named = 1; else if (x == "signed" || x == "__signed__" || x == "__signed") g = named = 1;
             else if (x == "long") { l++; named = true; } else if (x == "short") sh = named = 1; else if (x == "char") ch = named = 1; else if (x == "int") in_ = named = 1;
-            else if (type_word(x)) { other = 1; named = true; }
-            else { auto t = tds.find(x); if (named || t == tds.end() || local(x) >= 0) break; tk = t->second; if (tk == K_NONE) other = 1; named = true; }
+            else if (x == "float" || x == "double") { fl = x == "float" ? 1 : 2; n0++; other = 1; named = true; }
+            else if (type_word(x)) { other = 1; n0 = 9; named = true; }
+            else { auto t = tds.find(x); if (named || t == tds.end() || local(x) >= 0) break; tk = t->second; if (tk == K_NONE) { other = 1; n0 = 9; } named = true; }
             r.any = true;
         }
         if (other) r.k = K_NONE;
@@ -134,7 +145,15 @@ private:
         else if (sh) r.k = u ? K_U16 : K_I16;
         else if (l) r.k = u ? K_U64 : K_I64;
         else if (u || g || in_) r.k = u ? K_U32 : K_I32;
+        r.e = r.odd || r.stat || r.td ? K_NONE : r.k != K_NONE ? r.k : fl && n0 == 1 && !l && !ch ? (fl == 1 ? K_F32 : K_F64) : K_NONE;
         return r;
+    }
+    Kind points_to(const Specs& sp, uint32_t name) const {          // `float *name`, one level
+        if (sp.e == K_NONE || punct(name + 1, '[') || punct(name + 1, '(') || punct(name + 1, ')')) { if (sp.e == K_NONE || !punct(name + 1, ')') || punct(name + 2, '(') || punct(name + 2, '[')) return K_NONE; }
+        uint32_t j = name - 1; while (T[j].kind == T_ID && in(tx(j), {"const", "__const", "restrict", "__restrict", "__restrict__"})) j--;
+        if (!punct(j, '*')) return K_NONE;
+        do j--; while (T[j].kind == T_ID && in(tx(j), {"const", "__const"}));
+        return T[j].kind == T_ID || (punct(j, ',')) ? sp.e : K_NONE;
     }
     struct Decl { uint32_t name = 0; bool plain = true, func = false; };     // plain: no pointer, array or function
     Decl declarator(uint32_t& i) const {
@@ -171,17 +190,21 @@ private:
             }
             if (!rp || mt[rp] < 1 || T[mt[rp] - 1].kind != T_ID || reserved(tx(mt[rp] - 1))) { i = e; continue; }
             const sv name = tx(mt[rp] - 1);
-            bool loops = false, calls = false;
+            bool loops = false, calls = false, allocs = false;
             for (uint32_t k = i; k < e; k++) if (T[k].kind == T_ID) {
                 if ((T[k].c0 == 'f' || T[k].c0 == 'w' || T[k].c0 == 'd') && (is(k, "for") || is(k, "while") || is(k, "do"))) loops = true;
-                else if (punct(k + 1, '(') && !reserved(tx(k))) calls = true;
+                else if (punct(k + 1, '(') && !reserved(tx(k))) { calls = true; if (is(k, "malloc") || is(k, "calloc") || is(k, "aligned_alloc")) allocs = true; }
             }
             fns[name] = {e - i, calls, loops};
-            if (loops && e - i <= opt.max_fn && worth(i, e)) { fn = std::string(name); function(mt[rp], rp, i); }
+            const int next = opt.only ? (opt.only->count(std::string(name)) ? opt.only->at(std::string(name)) : 0) : 2;          // 0 not this one, 1 sums only, 2 everything
+            if (loops && e - i <= opt.max_fn && next) {
+                const bool ch = opt.still && next == 2 && choice(i, e), w = next == 2 && (opt.edges || opt.groups) && worth(i, e), su = opt.sums && (allocs || sums_in(i, e));
+                if (ch || w || su) { fn = std::string(name); function(mt[rp], rp, i, ch, w, su); }
+            }
             i = e; from = e + 1;
         }
     }
-    uint32_t last_semi = 0;
+    uint32_t last_semi = 0; 
     void enum_names(uint32_t i) {
         uint32_t q = i + 1; if (T[q].kind == T_ID) q++;
         if (!punct(q, '{') || !mt[q]) return;
@@ -196,6 +219,29 @@ private:
         for (uint32_t k = i; k < e; k++) if (is(k, "enum")) enum_names(k);
         uint32_t q = i; Specs sp = specs(q);
         while (q < e) { Decl d = declarator(q); if (d.name) tds[tx(d.name)] = d.plain && !sp.odd ? sp.k : K_NONE; if (!punct(q, ',')) break; q++; }
+    }
+    // The tokens have a `?` inside a loop.
+    bool choice(uint32_t b, uint32_t e) const {
+        for (uint32_t i = b; i < e; i++) {
+            if (T[i].kind != T_ID || !(is(i, "for") || is(i, "while") || is(i, "do"))) continue;
+            uint32_t l = i + 1; if (punct(l, '(') && mt[l]) l = mt[l] + 1;
+            if (punct(l, '{') && mt[l]) l = mt[l]; else while (l < e && !punct(l, ';')) l = (punct(l, '{') || punct(l, '(')) && mt[l] ? mt[l] + 1 : l + 1;
+            for (uint32_t k = i + 1; k < l; k++) if (punct(k, '?')) return true;
+        }
+        return false;
+    }
+    // An array of the function, and `x[..] op= ..` or `x[..] = ..` in a loop.
+    bool sums_in(uint32_t b, uint32_t e) const {
+        bool arr = false, sum_ = false, loop = false;
+        for (uint32_t i = b + 1; i < e; i++) {
+            if (T[i].kind == T_ID && (is(i, "for") || is(i, "while") || is(i, "do"))) loop = true;
+            if (!punct(i, '[') || !mt[i]) continue;
+            const uint32_t c = mt[i] + 1;
+            if (loop && assign_op(c)) sum_ = true;
+            if (T[i - 1].kind == T_ID && (punct(c, ';') || punct(c, ',') || punct(c, '=')) && (T[i - 2].kind == T_ID ? !is(i - 2, "return") && !is(i - 2, "else") : punct(i - 2, ','))) arr = true;
+            if (arr && sum_) return true;
+        }
+        return false;
     }
     // A look at the tokens only: is there a loop that is not too long with a question in it that names something the loop moves?
     bool worth(uint32_t b, uint32_t e) const {
@@ -223,18 +269,23 @@ private:
 
     // ---- parsing a function ----
     int new_var(sv name, Kind k, bool bad, bool param, uint32_t at) { V.push_back({name, k, bad || !kint(k), param, at}); sc.back()[name] = (int)V.size() - 1; return (int)V.size() - 1; }
-    void function(uint32_t lp, uint32_t rp, uint32_t lb) {
+    void function(uint32_t lp, uint32_t rp, uint32_t lb, bool ch, bool cutting, bool su) {
         N.clear(); V.clear(); sc.assign(1, {}); taken.clear(); Y.clear(); ykey.clear();
         Stmt body;
         try {
             if (rp + 1 < lb && !is(rp + 1, "__attribute__")) {
-                for (uint32_t i = rp + 1; i < lb;) { Specs sp = specs(i); if (!sp.any) return; while (i < lb) { Decl d = declarator(i); if (!d.name) return; new_var(tx(d.name), sp.k, !d.plain || sp.odd || sp.stat, true, d.name); if (punct(i, ',')) { i++; continue; } break; } if (!punct(i, ';')) return; i++; }
+                for (uint32_t i = rp + 1; i < lb;) { Specs sp = specs(i); if (!sp.any) return; while (i < lb) { Decl d = declarator(i); if (!d.name) return; V[new_var(tx(d.name), sp.k, !d.plain || sp.odd || sp.stat, true, d.name)].to = points_to(sp, d.name); if (punct(i, ',')) { i++; continue; } break; } if (!punct(i, ';')) return; i++; }
                 for (uint32_t i = lp + 1; i < rp; i++) if (T[i].kind == T_ID && local(tx(i)) < 0) new_var(tx(i), K_I32, false, true, i);
-            } else for (uint32_t i = lp + 1; i < rp;) { if (is(i, "...")) break; Specs sp = specs(i); if (!sp.any) return; Decl d = declarator(i); if (d.name) new_var(tx(d.name), sp.k, !d.plain || sp.odd, true, d.name); if (i < rp && !punct(i, ',')) return; i++; }
+            } else for (uint32_t i = lp + 1; i < rp;) { if (is(i, "...")) break; Specs sp = specs(i); if (!sp.any) return; Decl d = declarator(i); if (d.name) V[new_var(tx(d.name), sp.k, !d.plain || sp.odd, true, d.name)].to = points_to(sp, d.name); if (i < rp && !punct(i, ',')) return; i++; }
             uint32_t i = lb; body = stmt(i);
         } catch (Bad&) { return; }
         for (auto& x : N) if (x.k == N_ADDR) { int c = x.ch[0]; while (N[c].k == N_MEMBER && is(N[c].op, ".")) c = N[c].ch[0]; if (N[c].k == N_ID && N[c].sym >= 0) taken.insert(N[c].sym); }
-        std::vector<const Stmt*> around; find(body, around);
+        if (ch) { const int was = nstill; unchanging(body); if (nstill > was) { if (cutting || su) left_[fn] = cutting ? 2 : 1; return; } }          // (the rest in the next run)
+        const size_t was = cuts.size(); std::vector<const Stmt*> around;
+        if (cutting) find(body, around);
+        if (!su) return;
+        if (cuts.size() > was) { left_[fn] = 1; return; }
+        G_.made = false; fn_body = &body; stores(body, around);
     }
     int mk(NK k, uint32_t b, uint32_t e, uint32_t op, std::vector<int> ch) { N.push_back({k, b, e, op, -1, std::move(ch), K_NONE}); return (int)N.size() - 1; }
     int expr(uint32_t& i) { const uint32_t b = i; int l = assign(i); while (punct(i, ',')) { uint32_t o = i++; int r = assign(i); l = mk(N_COMMA, b, i, o, {l, r}); } return l; }
@@ -290,6 +341,7 @@ private:
         if (punct(i, '(')) { i++; if (punct(i, '{')) throw Bad(); l = expr(i); need(i, ")"); N[l].b = b; N[l].e = i; }
         else if (T[i].kind == T_NUM) { i++; l = mk(N_NUM, b, i, b, {}); }
         else if (T[i].kind == T_STR && T[i].c0 != '#') { while (T[i].kind == T_STR && T[i].c0 != '#') i++; l = mk(N_STR, b, i, b, {}); }
+        else if (is(i, "__builtin_types_compatible_p") && punct(i + 1, '(')) { i = close(i + 1) + 1; l = mk(N_SIZE, b, i, b, {}); }          // (evaluates nothing)
         else if (is(i, "_Generic") && punct(i + 1, '(')) {          // (the tests in front of a loop that may run on the GPU) nobody looks inside, as long as it stores and calls nothing
             const uint32_t e = close(i + 1); for (uint32_t k = i + 2; k < e; k++) if (assign_op(k) || is(k, "++") || is(k, "--") || (punct(k, '(') && T[k - 1].kind == T_ID)) throw Bad();
             i = e + 1; l = mk(N_STR, b, i, b, {});
@@ -312,7 +364,14 @@ private:
             uint32_t e = b; 
             if (is(e, "if") || is(e, "for") || is(e, "while") || is(e, "switch") || is(e, "do") || is(e, "case") || is(e, "default") || (T[e].kind == T_ID && punct(e + 1, ':'))) throw;
             if (punct(e, '{')) e = close(e) + 1; else { while (e < n && !punct(e, ';')) { if (punct(e, '}')) throw; e = punct(e, '(') || punct(e, '{') || punct(e, '[') ? close(e) + 1 : e + 1; } e++; }
-            for (uint32_t k = b; k < e; k++) if (T[k].kind == T_ID && !reserved(tx(k))) { int v = local(tx(k)); if (v >= 0) V[v].bad = true; new_var(tx(k), K_NONE, true, false, k); }
+            bool expr_ = punct(b, '(');          // an expression (`assert` with a block in it): declares nothing out here, and changes only what stands beside an operator that does
+            for (uint32_t k = b; k < e; k++) if (T[k].kind == T_ID && (is(k, "asm") || is(k, "__asm__") || is(k, "__asm") || is(k, "goto"))) expr_ = false;
+            for (uint32_t k = b; k < e; k++) if (T[k].kind == T_ID && !reserved(tx(k))) {
+                const int v = local(tx(k));
+                if (expr_) { uint32_t q = k + 1, p = k - 1; while (punct(q, ')')) q++; while (punct(p, '(')) p--; if (v >= 0 && (assign_op(q) || is(q, "++") || is(q, "--") || is(p, "++") || is(p, "--") || is(p, "&") || punct(q, '.') || punct(q, '['))) V[v].bad = true, V[v].to = K_NONE; continue; }
+                if (v >= 0) V[v].bad = true, V[v].to = K_NONE;
+                new_var(tx(k), K_NONE, true, false, k);
+            }
             i = e; Stmt st; st.k = S_ODD; st.b = b; st.e = e; return st;
         }
     }
@@ -349,7 +408,8 @@ private:
         st.stat = sp.stat;
         while (!punct(i, ';')) {
             Decl d = declarator(i); if (!d.name) throw Bad();
-            const int v = new_var(tx(d.name), sp.k, !d.plain || sp.odd || sp.stat, false, d.name); int x = -1;
+            const int v = new_var(tx(d.name), sp.k, !d.plain || sp.odd || sp.stat, false, d.name); int x = -1; V[v].to = points_to(sp, d.name);
+            if (sp.e != K_NONE && punct(d.name + 1, '[') && !punct(close(d.name + 1) + 1, '[') && !punct(close(d.name + 1) + 1, '(') && (T[d.name - 1].kind == T_ID || punct(d.name - 1, ','))) { V[v].to = sp.e; V[v].array = true; }
             if (is(i, "=")) {
                 i++;
                 if (punct(i, '{')) { const uint32_t e = close(i); for (uint32_t k = i; k < e; k++) if (assign_op(k) ? !is(k, "=") : is(k, "++") || is(k, "--") || punct(k, '(')) throw Bad(); V[v].bad = true; i = e + 1; }
@@ -760,6 +820,58 @@ private:
         return true;
     }
 
+    static const char* ctype(Kind k) { static const char* const t[] = {"signed char", "unsigned char", "short", "unsigned short", "int", "unsigned", "long", "unsigned long", "float", "double"}; return t[k]; }
+    // ---- a choice between values that do not change: made once, in front of the loop ----
+    //     for (y = lo; y <= (a > b ? a : b); y++)      ->      { unsigned long m = (a > b ? a : b); for (y = lo; y <= m; y++) .. }
+    // The loop stage of the compiler moves what has no jumps; a choice has some, and it also keeps the loop from being recognised as a counted one.
+    // Only locals never in memory, only operations that cannot trap. Arithmetic (signed overflow) only where the loop asks in any case.
+    bool entered(const Stmt& x, bool sw) const {          // something outside may jump into it
+        if (x.k == S_LABEL || x.k == S_ODD || (x.k == S_CASE && !sw)) return true;
+        for (auto& c : x.sub) if (entered(c, sw || x.k == S_SWITCH)) return true;
+        return false;
+    }
+    bool constant(int x, const Stmt& lp, const std::set<int>& w, bool sure, int& names_) const {
+        const Node& q = N[x]; long v; Kind k;
+        switch (q.k) {
+            case N_NUM: return number(q.op, v, k);
+            case N_ID: if (q.sym < 0 || !tracked(q.sym) || w.count(q.sym) || (V[q.sym].at >= lp.b && V[q.sym].at < lp.e)) return false; names_++; return true;
+            case N_CAST: if (!kint(q.ck)) return false; break;
+            case N_UN: if (!is(q.op, "!") && !is(q.op, "~") && !is(q.op, "+") && !(sure && is(q.op, "-"))) return false; break;
+            case N_BIN: if (is(q.op, "/") || is(q.op, "%") || (prec(q.op) >= 7 && !sure)) return false; break;
+            case N_LOGIC: case N_COND: break;
+            default: return false;
+        }
+        for (int c : q.ch) if (!constant(c, lp, w, sure, names_)) return false;
+        return true;
+    }
+    void choices(int x, const Stmt& lp, const std::set<int>& w, bool sure, std::map<std::string, std::string>& made, std::string& decl) {
+        if (x < 0) return;
+        const Node& q = N[x]; int nm = 0;
+        if (q.k == N_COND && kind_of(x) != K_NONE && constant(x, lp, w, sure, nm) && nm > 0) {
+            std::string t = squeeze_ids(q.b, q.e);
+            auto f = made.find(t);
+            if (f == made.end()) { f = made.emplace(t, "__gpucc_same" + std::to_string(opt.round) + "_" + std::to_string(nstill++)).first; decl += std::string(ctype(kind_of(x))) + " " + f->second + " = " + t + "; "; }
+            std::string r = " " + f->second + " "; for (size_t c = T[q.b].off, e = T[q.e - 1].off; c < e; c++) if (s[c] == '\n') r += '\n';
+            cuts.push_back({T[q.b].off, (size_t)T[q.e - 1].off + T[q.e - 1].len, r}); return;
+        }
+        for (size_t c = 0; c < q.ch.size(); c++) choices(q.ch[c], lp, w, sure && !(c > 0 && (q.k == N_LOGIC || q.k == N_COND)), made, decl);
+    }
+    void unchanging(const Stmt& st) {
+        for (auto& c : st.sub) unchanging(c);
+        if ((st.k != S_FOR && st.k != S_WHILE && st.k != S_DO) || T_count(st) > opt.max_toks || entered(st, false)) return;
+        const std::set<int> w = changed(st.b, st.e); std::map<std::string, std::string> made; std::string decl;
+        const size_t was = cuts.size();
+        choices(st.x, st, w, st.k != S_DO, made, decl);
+        if (!loop_in(st.sub.back())) for (auto& c : st.sub.back().k == S_BLOCK ? st.sub.back().sub : st.sub) { if (&c != &st.sub.front() || st.sub.size() == 1) if (c.k == S_EXPR || c.k == S_IF || c.k == S_DECL) { choices(c.x, st, w, false, made, decl); for (auto& d : c.dec) choices(d.second, st, w, false, made, decl); } }
+        if (cuts.size() == was) return;
+        cuts.insert(cuts.begin() + was, Piece{T[st.b].off, T[st.b].off, "{ " + decl});
+        cuts.push_back({(size_t)T[st.e - 1].off + T[st.e - 1].len, (size_t)T[st.e - 1].off + T[st.e - 1].len, " }"});
+        if (report) report->push_back(fn + ": " + std::to_string(made.size()) + " choice(s) in front of the loop");
+    }
+
+    // ---- a place in new memory that a loop adds to ----
+#include "gpu_loop_store.hpp"
+
     // ---- finding loops ----
     void find(const Stmt& st, std::vector<const Stmt*>& around) {
         if (st.k == S_FOR || st.k == S_WHILE || st.k == S_DO) {
@@ -1115,8 +1227,15 @@ private:
 // Returns the number of loops cut; out is then the new text. toks: the tokens of src, when somebody has them; they come back when nothing changed.
 inline int rewrite(sv src, std::string& out, const Options& opt, std::vector<std::string>* report = nullptr, std::vector<Tok>* toks = nullptr) {
     Pass p(src, opt, toks);
-    const int n = p.run(out, report);
+    int n = p.run(out, report);
     if (toks) { if (n) toks->clear(); else toks->swap(p.T); }
+    std::map<std::string, int> left = std::move(p.left_);
+    for (int round = 1; round < 3 && !left.empty(); round++) {          // functions in which one thing was done are read again for the next
+        Options o2 = opt; o2.round = round; o2.still = false; o2.only = &left;
+        std::string next; Pass q(out, o2, nullptr);
+        if (q.run(next, report)) out = std::move(next);
+        left = std::move(q.left_);
+    }
     return n;
 }
 

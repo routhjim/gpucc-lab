@@ -97,6 +97,7 @@ static std::vector<std::string> isa_macros() {
     if (isa & TGT_AVX512) m.insert(m.end(), {"__AES__", "__PCLMUL__"});       // (the one target with both)
     return m;
 }
+static std::vector<std::string> g_temps;         // files that go at the end in any case
 struct CliOpts {
     std::vector<std::string> inputs;
     std::vector<std::string> link_inputs;
@@ -118,6 +119,7 @@ struct CliOpts {
     int gpu_offload = getenv("GPUCC_GPU_OFFLOAD") ? (getenv("GPUCC_GPU_OFFLOAD")[0] == '0' ? 0 : 1) : -1;   // -1: not given
     bool freestanding = false;     // -ffreestanding, -nostdlib, -nodefaultlibs
     bool opt_level0 = false;       // -O0
+    int  opt_given = 0;            // the last -O of the command: 1 any but -O0, 2 -Os, -Oz: __OPTIMIZE__, __OPTIMIZE_SIZE__
     bool offload_report = false;   // -fgpu-offload-report
     // -fidle-cores: calls proven to write nothing outside their frame may run on idle cores (docs/idle-cores.md). A
     // host-side source rewrite too; links runtime/gpucc_idle.c. -fidle-cores-report says what was and was not taken.
@@ -148,7 +150,7 @@ struct CliOpts {
     bool std_c23 = false;          // -std=gnu23 ...
     bool no_warnings = false;      // -w
     std::vector<std::pair<std::string, std::string>> prefix_map;      // -ffile-prefix-map=old=new, -fmacro-prefix-map=
-    std::string gnuc = getenv("GPUCC_GNUC") ? getenv("GPUCC_GNUC") : "";      // -fgnuc-version=4.2.1: the gcc this compiler says it is; "0" or nothing: none
+    std::string gnuc = [] { const char* e = getenv("GPUCC_GNUC"); const std::string v = e ? e : "4.2.1"; return v == "0" ? std::string() : v; }();      // -fgnuc-version=4.2.1: the gcc whose extensions programs may count on (docs/real-projects.md); "0" or empty: none
     bool pp_only = false, pp_markers = true;      // -E, without -P
     bool deps = false, deps_only = false, dep_no_sys = false, dep_phony = false;      // -MD; -M; -MM and -MMD; -MP
     std::string dep_file, dep_link; std::vector<std::string> dep_targets, sys_dirs, as_flags;      // -MF; the program, if the same command links it; -MT and -MQ, as they go into the file; -isystem
@@ -168,7 +170,7 @@ struct CliOpts {
     bool vector_scan = getenv("GPUCC_VECTOR_SCAN") && getenv("GPUCC_VECTOR_SCAN")[0] == '1';       // loops that end at an element run ahead in vectors (no gain in whole programs: off)
     bool vector_word = !(getenv("GPUCC_VECTOR_WORD") && getenv("GPUCC_VECTOR_WORD")[0] == '0');  // lanes of 16 bits where the values fit
     bool vector_outer = !(getenv("GPUCC_VECTOR_OUTER") && getenv("GPUCC_VECTOR_OUTER")[0] == '0');  // vectors over the loop around a sum
-    int  rangecut = getenv("GPUCC_RANGECUT") ? atoi(getenv("GPUCC_RANGECUT")) & 3 : 3;   // questions about a counter only where the answer changes (gpu_range_cut.hpp): 1 edges, 2 groups
+    int  rangecut = getenv("GPUCC_RANGECUT") ? atoi(getenv("GPUCC_RANGECUT")) & 7 : 7;   // questions about a counter only where the answer changes (gpu_range_cut.hpp): 1 edges, 2 groups, 4 choices that do not change
     int  vector_order = getenv("GPUCC_VECTOR_ORDER") ? atoi(getenv("GPUCC_VECTOR_ORDER")) & 63 : 63;   // nests over flat matrices, rows, members (gpu_loop_order.hpp): one bit per form
     bool vector_down = !(getenv("GPUCC_VECTOR_DOWN") && getenv("GPUCC_VECTOR_DOWN")[0] == '0');     // loops that count down
     bool vector_counter = !(getenv("GPUCC_VECTOR_COUNTER") && getenv("GPUCC_VECTOR_COUNTER")[0] == '0');      // the loop counter as a value, a plain number as a condition
@@ -492,7 +494,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         else if (a == "-fptr32-check") { opt.ptr32_check = true; }
         else if (a == "-fgpu-offload") { opt.gpu_offload = 1; }
         else if (a == "-ffreestanding" || a == "-nostdlib" || a == "-nodefaultlibs") { opt.freestanding = true; }
-        else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; }
+        else if (a.rfind("-O", 0) == 0) { opt.opt_level0 = a == "-O0"; opt.opt_given = opt.opt_level0 ? 0 : a == "-Os" || a == "-Oz" ? 2 : 1; }
         else if (a == "-fgpu-offload-report") { opt.offload_report = true; }      // (changes nothing in the program)
         else if (a == "-fno-gpu-offload") { opt.gpu_offload = 0; }
         else if (a == "-fonecall") { opt.onecall = true; }
@@ -573,6 +575,13 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
             opt.inputs.push_back(a);
         }
     }
+    // __OPTIMIZE__ with -O, where the command asks for _FORTIFY_SOURCE, which does nothing without it. Not always: the definitions that
+    // glibc then gives to put in line (tolower, bsearch, atoi, getc_unlocked) gain nothing over 174 programs (docs/real-projects.md).
+    bool fort = false; for (const auto& d : opt.defines) fort |= d.compare(0, 15, "_FORTIFY_SOURCE") == 0 && d != "_FORTIFY_SOURCE=0";
+    if (fort && opt.opt_given && !opt.gnuc.empty() && cf_hosted(opt.compile_flags)) {
+        if (opt.opt_given == 2) opt.defines.insert(opt.defines.begin(), "__OPTIMIZE_SIZE__=1");
+        opt.defines.insert(opt.defines.begin(), "__OPTIMIZE__=1");
+    }
     if (opt.ptr32_form != P32_34G)      // include/gpucc_ptr32.h asks for these
         opt.defines.push_back(opt.ptr32_form == P32_OFF ? "__GPUCC_NO_PTR32__=1" : opt.ptr32_form == P32_4G ? "__GPUCC_PTR32_4G__=1" : "__GPUCC_PTR32_10G__=1");
     if (opt.pp_only || opt.deps_only) {      // any text can be preprocessed
@@ -583,7 +592,7 @@ static bool parse_cli_opts(int argc, char** argv, CliOpts& opt) {
         static std::string tmp; if (tmp.empty()) {
             char n[] = "/tmp/gpucc_stdin_XXXXXX.c"; const int fd = mkstemps(n, 2); if (fd < 0) return false;
             char b[65536]; for (ssize_t k; (k = read(0, b, sizeof b)) > 0;) if (write(fd, b, (size_t)k) != k) break;
-            close(fd); tmp = n; opt.inc_dirs.insert(opt.inc_dirs.begin(), "."); static const pid_t own = getpid(); atexit([] { if (getpid() == own) unlink(tmp.c_str()); });
+            close(fd); tmp = n; g_temps.push_back(tmp); opt.inc_dirs.insert(opt.inc_dirs.begin(), "."); static const pid_t own = getpid(); atexit([] { if (getpid() == own) unlink(tmp.c_str()); });
         }
         x = tmp;
     }
@@ -691,6 +700,32 @@ struct WriteJob {
     bool precreated = false;
 };
 
+// ---- a GPU call that fails for good: no object, and never an error that nobody looks at ----
+#ifdef GPUCC_HIP
+// `kernel<<<...>>>(...)` returns nothing: the stub that the compiler writes for it drops what hipLaunchKernel says, and a
+// kernel that was never started left the compile with the data of the stage before. So every launch of the program, those
+// inside hipCUB too, comes through here (build-hip.sh links with --wrap=hipLaunchKernel).
+extern "C" hipError_t __real_hipLaunchKernel(const void* f, dim3 grid, dim3 block, void** args, size_t shared, hipStream_t stream);
+extern "C" hipError_t __wrap_hipLaunchKernel(const void* f, dim3 grid, dim3 block, void** args, size_t shared, hipStream_t stream) {
+    static GpuccTestFail test("GPUCC_TEST_FAIL_LAUNCH");
+    auto launch = [&]() { return test.now() ? hipErrorOutOfMemory : __real_hipLaunchKernel(f, grid, block, args, shared, stream); };
+    CUDA_CHECK(launch());
+    return hipSuccess;
+}
+#endif
+static std::vector<std::string> g_doomed;        // the objects of the command that runs, and its directory for them
+static std::string g_doomed_dir;
+static std::atomic<bool> g_gave_up{false};
+static void remove_doomed() {                    // (also from a signal handler: nothing but system calls)
+    g_gave_up = true;
+    for (const auto& p : g_doomed) { struct stat sb; if (::lstat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode)) ::unlink(p.c_str()); }
+    for (const auto& p : g_temps) ::unlink(p.c_str());
+    if (!g_doomed_dir.empty()) ::rmdir(g_doomed_dir.c_str());
+}
+// The run-time itself ends the process by abort() when a kernel that it had accepted fails later (no memory for its
+// stacks, for example).
+static void abort_without_objects(int sig) { remove_doomed(); signal(sig, SIG_DFL); raise(sig); }
+
 static void write_all_parallel(const WriteJob& j, bool& err) {
     if (!j.sink.archive_path.empty()) {
         size_t n = j.tu_off.size();
@@ -708,6 +743,7 @@ static void write_all_parallel(const WriteJob& j, bool& err) {
 
     const bool fast_notrunc = (j.precreated && j.sink.dir_fd >= 0);
     auto write_one = [&](size_t i) -> bool {
+        if (g_gave_up) return false;
         int fd = -1;
         if (fast_notrunc && i < j.sink.rel_names.size()) {
             fd = ::openat(j.sink.dir_fd, j.sink.rel_names[i].c_str(), O_WRONLY, 0644);
@@ -838,6 +874,9 @@ static void gpucc_rt_start_done() {              // the run-time is up: the sign
         sigaction(SIGSEGV, &g_rt_old_segv, nullptr);
         sigaction(SIGABRT, &g_rt_old_abrt, nullptr);
     }
+#ifndef GPUCC_WARP_DBG
+    signal(SIGABRT, abort_without_objects);
+#endif
 }
 static void gpucc_rt_first_pass_done() { g_rt_timed = 0; }   // GPU work completes: the time limit ends
 
@@ -903,6 +942,19 @@ static int run_compile(const CliOpts& opt, DaemonState* daemon) {
     std::unordered_map<std::string, int> stem_counts;
     stem_counts.reserve(opt.inputs.size() * 2 + 16);
     for (const auto& p : opt.inputs) stem_counts[fast_stem(p)]++;
+    {   // what goes when a GPU call fails for good: known before the first one
+        std::vector<std::string> out;
+        if (opt.emit_archive.empty() && !opt.pp_only) {
+            if (opt.inputs.size() == 1 && !opt.out_file.empty()) out.push_back(opt.out_file);
+            else for (uint32_t i = 0; i < (uint32_t)opt.inputs.size(); i++) {
+                std::string full, rel;
+                make_obj_names(opt.inputs[i], opt.out_dir, i, stem_counts[fast_stem(opt.inputs[i])] > 1, full, rel);
+                out.push_back(std::move(full));
+            }
+        }
+        g_doomed = std::move(out);
+        gpucc_fail_cleanup = remove_doomed;
+    }
 
     // Cold-start overlap: start CUDA context init in background thread IN PARALLEL with HostVfsBuilder!
     std::thread cuda_init_thr;
@@ -2008,6 +2060,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
     comp_opt.idle_linked = std::find(opt.link_flags.begin(), opt.link_flags.end(), "-shared") == opt.link_flags.end();
     comp_opt.out_file.clear(); if (opt.deps) comp_opt.dep_link = opt.out_file.empty() ? "a.out" : opt.out_file;
     comp_opt.out_dir = tmp_dir;
+    g_doomed_dir = tmp_dir;
 
     // Prevent run_compile from calling _exit(0) before we invoke the linker
     bool had_clean_exit = (getenv("GPUCC_CLEAN_EXIT") != nullptr);
@@ -2100,6 +2153,7 @@ static int run_compile_and_link(const CliOpts& opt, DaemonState* daemon) {
 
     std::error_code ec;
     std::filesystem::remove_all(tmp_dir, ec);
+    g_doomed.clear(); g_doomed_dir.clear();
     if (!daemon && !had_clean_exit) _exit(rc);
     return rc;
 }
@@ -2270,6 +2324,7 @@ static int assemble_inputs(CliOpts& opt) {
         const std::string tmp = "/tmp/gpucc_as_" + std::to_string(getpid()) + "_" + std::to_string(g_asm_objs.size());
         const std::string obj = !opt.compile_only ? tmp + ".o" : !opt.out_file.empty() && opt.inputs.size() == 1 ? opt.out_file : (opt.out_dir.empty() ? "" : opt.out_dir + "/") + fast_stem(x) + ".o";
         std::string text = x; g_asm_objs.push_back(tmp + ".s"); if (!opt.compile_only) g_asm_objs.push_back(obj);
+        g_temps.insert(g_temps.end(), g_asm_objs.begin(), g_asm_objs.end());
         if (has_suffix(x, ".S")) {
             std::vector<std::string> a = {self, "-E", "-D__ASSEMBLER__=1", "-o", tmp + ".s"}; text = tmp + ".s";
             for (const auto& d : opt.defines) a.push_back(d.compare(0, 7, "#undef ") == 0 ? "-U" + d.substr(7) : "-D" + d); for (const auto& d : opt.inc_dirs) { a.push_back("-I"); a.push_back(d); } for (const auto& f : opt.force_includes) { a.push_back("-include"); a.push_back(f); }

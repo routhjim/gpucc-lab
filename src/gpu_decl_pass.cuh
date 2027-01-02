@@ -282,6 +282,7 @@ struct DeclAttrInfo {
     uint32_t cleanup_len;
     uint8_t  tls;        // __thread, _Thread_local
     uint8_t  ifunc;      // alias_off is the name of a resolver (__attribute__((ifunc(".."))))
+    uint8_t  weakref;    // asm_off is the name of a weakref(".."): a static declaration that stands for that symbol, weakly
     uint8_t  mode;       // __attribute__((mode(..))): 0 = none, 1, 2, 4, 8, 16 = integer of that size, 0x44 = SF, 0x48 = DF, 0xFF = one we do not have
 };
 
@@ -689,6 +690,9 @@ __device__ inline void skip_gnu_attrs(
                                 uint32_t so = cur.ts->d_off[i+2], sl = cur.ts->d_len[i+2];
                                 if (sl >= 2) { attr->alias_off = so + 1; attr->alias_len = sl - 2; }
                             }
+                        } else if ((h == decl_fnv1a_cstr("weakref") || h == decl_fnv1a_cstr("__weakref__")) && attr &&
+                                   i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_STR && cur.ts->d_len[i+2] > 2u) {
+                            attr->asm_off = cur.ts->d_off[i+2] + 1u; attr->asm_len = cur.ts->d_len[i+2] - 2u; attr->weakref = 1;
                         } else if ((h == H_CLEANUP || h == H_PCLEANUP) && attr &&
                                    i + 2 < cur.pos && cur.ts->d_kind[i+1] == TK_LPAREN && cur.ts->d_kind[i+2] == TK_IDENT) {
                             attr->cleanup_hash = cur.ts->d_val[i+2];
@@ -1672,8 +1676,10 @@ struct ConstEval {
                 if (ltabs) {
                     int32_t li = ltabs->find_local_var(cur.src, cur.vals[p], cur.src + cur.offs[p], cur.lens[p]);
                     if (li >= 0) {
-                        if (ltabs->locals[li].kind == 3 || ltabs->locals[li].kind == 2 ||
-                            (!at_parse && ltabs->locals[li].kind == 0 && ltabs->locals[li].known_kind == 1)) continue;
+                        const LocalVar& lv = ltabs->locals[li];
+                        // at_parse: an enumerator is a constant, a parameter or local with a number of its own (kind 3 with a slot: fixed_local) is none
+                        if ((lv.kind == 3 && !(at_parse && lv.rbp_off != 0)) || lv.kind == 2 ||
+                            (!at_parse && lv.kind == 0 && lv.known_kind == 1)) continue;
                         return false;
                     }
                 }
@@ -7456,6 +7462,7 @@ __device__ inline void run_tu_decl_pass_dev(
             decl_tid = ty_apply_mode(env, decl_tid, dattr.mode);
             if (dattr.tls) { if (env.types[decl_tid].kind == TY_FUNC || (dflags & SF_TYPEDEF)) tu_diag(env, TUD_THREAD_LOCAL); else tls_decl(env, dattr, dflags, cur.kind() == TK_ASSIGN); }
             uint32_t asm_off = dattr.asm_off, asm_len = dattr.asm_len;
+            if (dattr.weakref) dflags = (uint16_t)((dflags & ~SF_STATIC) | SF_WEAK);
 
             // Handle K&R old-style function parameter declarations before '{' (rare, used in zlib!)
             if (first_decl && env.types[decl_tid].kind == TY_FUNC && cur.kind() != TK_LBRACE &&
@@ -10198,7 +10205,7 @@ __device__ inline bool try_exec_fast_extern_var_dev(
                 for (uint32_t i = as; i < ae; i++) {
                     if (__ldg(kinds + i) == TK_IDENT) {
                         uint64_t h = __ldg(tvals + i);
-                        if (h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS || h == H_IFUNC || h == H_PIFUNC ||
+                        if (h == decl_fnv1a_cstr("weakref") || h == decl_fnv1a_cstr("__weakref__") || h == H_WEAK || h == H_PWEAK || h == H_ALIAS || h == H_PALIAS || h == H_IFUNC || h == H_PIFUNC ||
                             h == H_MODE || h == H_PMODE || h == H_CLEANUP || h == H_PCLEANUP ||
                             h == decl_fnv1a_cstr("aligned") || h == decl_fnv1a_cstr("__aligned__") ||
                             h == decl_fnv1a_cstr("gpucc_ptr32")) return false;
@@ -10969,7 +10976,7 @@ static __device__ __noinline__ void warp_exec_scan_batch(
                     if (k0 == TK_LBRACE || k0 == TK_RBRACE) reject = true;
                     else if (pd_before >= 2 && k0 == TK_IDENT) {
                         uint64_t ah = __ldg(tvals + pos);
-                        if (ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
+                        if (ah == decl_fnv1a_cstr("weakref") || ah == decl_fnv1a_cstr("__weakref__") || ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
                             ah == H_MODE || ah == H_PMODE || ah == H_CLEANUP || ah == H_PCLEANUP) {
                             reject = true;
                         }
@@ -12046,7 +12053,7 @@ static __device__ __noinline__ void run_giant_tu_prescan_warp(
                         if (k0 == TK_LBRACE || k0 == TK_RBRACE) reject = true;
                         else if (pd_before >= 2 && k0 == TK_IDENT) {
                             uint64_t ah = __ldg(tvals + pos);
-                            if (ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
+                            if (ah == decl_fnv1a_cstr("weakref") || ah == decl_fnv1a_cstr("__weakref__") || ah == H_ALIAS || ah == H_PALIAS || ah == H_IFUNC || ah == H_PIFUNC ||
                                 ah == H_MODE || ah == H_PMODE || ah == H_CLEANUP || ah == H_PCLEANUP) {
                                 reject = true;
                             }
@@ -12910,6 +12917,7 @@ __device__ inline void run_tu_decl_pass_dev_warp(
                     decl_tid = ty_apply_mode(env, decl_tid, dattr.mode);
                     if (dattr.tls) { if (env.types[decl_tid].kind == TY_FUNC || (dflags & SF_TYPEDEF)) tu_diag(env, TUD_THREAD_LOCAL); else tls_decl(env, dattr, dflags, cur.kind() == TK_ASSIGN); }
                     uint32_t asm_off = dattr.asm_off, asm_len = dattr.asm_len;
+                    if (dattr.weakref) dflags = (uint16_t)((dflags & ~SF_STATIC) | SF_WEAK);
 
                     // K&R old-style function parameter declarations before '{'
                     if (first_decl && env.types[decl_tid].kind == TY_FUNC && cur.kind() != TK_LBRACE &&

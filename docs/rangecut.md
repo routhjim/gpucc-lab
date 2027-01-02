@@ -45,6 +45,18 @@ Own samples, million cycles of 200 rounds, off / on / gcc -O3: 3 x 3 filter with
 
 Tests: `tests/hip/vector/cut.c` (17 loops that are cut, 7 look-alikes; limits of `int` and `unsigned`, overlapping arrays, empty and short ranges) and `fuzz_cut.py <seed>`; `cut_filter.cpp` runs the pass alone, so that gcc can check its text without a GPU.
 
+## Choices that do not change (bit 4 of `GPUCC_RANGECUT`, on)
+
+`for (y = lo; y <= (a > b ? a : b); y++)`: a `?:` between locals the loop does not write is made once, in front of the loop (`unchanging()`). The loop stage moves what has no jumps; a choice has some, was made in every pass, and kept the
+loop from being a counted one. Only locals that are never in memory and operations that cannot trap; arithmetic on signed numbers only where the loop asks in any case. Ptrdist yacr2: 8765 -> 6409 million instructions, -30% cycles.
+Testing several cells by one compare (`SegmentFree` again, with a test that all lie in one page) was written by hand as well: 6315 -> 5671 million instructions, the same cycles; not built.
+
+## A place in new memory (same bit, `src/gpu_loop_store.hpp`)
+
+`d = calloc(..); for (..) *d = x[l] * y[l] + *d;`: every pass waits for the store of the one before, since `x` may lie where `d` points. Not when `d` points into memory that `malloc` or `calloc` gave this call and the address has gone nowhere
+yet. Then the place is a local while the loop runs: loaded in front of it, stored behind it, both only when the loop is entered. One-dimensional arrays of the function count as new memory too, until their address is passed on (`s[i] ^= t[..]` in ReedSolomon). The head of the file says what "new" means and which loops are taken. A last run over the text, behind the cuts
+at the edges. McCat imp, `dfilter`: 155 -> 75 million cycles with both (gcc -O3 85 to 121, depending on what else runs).
+
 ## Left
 
 - Bounds in globals and members (`img->w`) with a test at run time that no store reaches them.
